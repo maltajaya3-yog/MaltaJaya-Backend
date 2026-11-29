@@ -29,7 +29,7 @@ erDiagram
     products ||--o{ production_qc_records : "diproduksi"
 
     sales_invoices ||--|{ invoice_items : "berisi_item"
-    sales_invoices ||--o{ receivable_entries : "bon_dan_ongkir"
+    sales_invoices ||--o{ receivable_entries : "bon_ongkir_pembayaran"
 
     employees ||--o{ production_qc_records : "borongan"
     employees ||--o{ daily_attendances : "absen_harian"
@@ -59,7 +59,7 @@ erDiagram
 | :--- | :--- | :--- |
 | `sales_invoices` | Header Nota Penjualan A4 (tunai/tempo). | `invoice_number` unik otomatis (menangani kasus 2 nota di hari sama untuk 1 pelanggan). Menyimpan `shipping_cost`, `shipping_courier`, `stock_deducted_at` (idempotensi agar cetak ulang tidak memotong stok 2x), serta kolom `void` jika nota dibatalkan. |
 | `invoice_items` | Baris barang dalam Nota A4. | Menyimpan **`sku_snapshot`**, **`product_name_snapshot`**, dan **`unit_price_snapshot`** karena terbukti dari `Sheet 3` harga berubah antar tahun. |
-| `receivable_entries` | Buku besar (*ledger*) piutang per pelanggan sesuai Gambar 5. | Mendukung debit (`bon`, `ongkir`) dan kredit (`pembayaran` parsial/gabungan tanpa harus mengikat 1 nota), lengkap dengan `due_date` dan `payment_method` (`tunai`, `transfer_bca`, dll.). |
+| `receivable_entries` | Buku besar (*ledger*) piutang per pelanggan sesuai Gambar 5. | Mendukung debit (`bon`, `ongkir`) dan kredit (`pembayaran`). Pembayaran baru menunjuk satu `invoice_id` dan mencatat `payment_method`. Entri historis tingkat pelanggan dapat memiliki `invoice_id` kosong. |
 
 ### Domain 4 — Produksi/QC, Absensi, Payroll & Kas (`T07`, `T09`, `T10` — Arif)
 | Tabel | Fungsi Utama | Keputusan Desain Kunci |
@@ -91,6 +91,7 @@ erDiagram
    - Insert `sales_invoices` & `invoice_items` (dengan *snapshot* kode, nama, dan harga).
    - Kurangi `products.current_stock`, insert `stock_movements ('invoice_out')`, dan isi `sales_invoices.stock_deducted_at = NOW()`.
    - Jika `payment_type = 'tempo'`, otomatis insert baris `receivable_entries ('bon')` (dan baris `'ongkir'` jika `shipping_cost > 0`).
+   - Saat cicilan atau pelunasan dicatat, API mengunci nota, memeriksa sisa tagihan, lalu menyimpan kredit piutang dan pemasukan kas dalam satu transaksi. ID entri dan `request_fingerprint` mencegah pencatatan ulang saat permintaan yang sama dikirim kembali.
    - Jika `payment_type = 'tunai'`, otomatis insert baris `cash_transactions ('in', 'penjualan_tunai')`.
 2. **Inisialisasi Saldo Awal Stok (`POST /api/v1/products/:id/initialize-stock`):** Memverifikasi saldo fisik pertama kali (termasuk bila jumlahnya `0`), mencatat `stock_movements ('initial_stock')` jika `qty > 0`, dan mengisi `products.stock_initialized_at = NOW()`. Selama `stock_initialized_at IS NULL`, UI menampilkan status **"Belum ada saldo awal"**.
 3. **Normalisasi & Anti-Merge SKU:** API menormalisasi `sku_code` (`UPPER` + `TRIM`) sebelum `INSERT/UPDATE` agar sesuai constraint DB. Saat impor katalog dari Excel nanti, baris dengan kode bentrok atau kosong **tidak digabung otomatis** dan harus ditandai untuk konfirmasi Maltajaya terlebih dahulu.
@@ -117,7 +118,7 @@ erDiagram
 | **Nota Penjualan A4 & Cetak** | ❌ | ❌ | Lihat, Buat, Cetak *(Void: Owner)* | Penuh (termasuk Void) |
 | **Produksi (Input Hasil)** | Lihat, Tambah | Lihat | Lihat | Penuh |
 | **QC (Inspeksi Lolos/Rework → Tambah Stok)** | Lihat status | Lihat, Inspeksi/ACC | Lihat | Penuh |
-| **Pelanggan & Piutang per Toko** | ❌ | ❌ | Lihat, Catat Bayar *(opsional)* | Penuh |
+| **Pelanggan & Piutang per Toko** | ❌ | ❌ | Cari pelanggan dan buat nota tempo | Buku piutang dan pembayaran |
 | **Payroll (Harian & Borongan)** | ❌ | ❌ | ❌ | Penuh |
 | **Kas Bulanan** | ❌ | ❌ | ❌ | Penuh |
 | **Dasbor DS, Skor Risiko & Ringkasan Gen AI** | ❌ | ❌ | ❌ | Penuh |

@@ -3,7 +3,7 @@
 REST API `/api/v1` untuk Sistem Operasional Maltajaya (Express + PostgreSQL via `pg`).
 Dokumen rancangan ada di [docs/](docs/) dan skema database di [database/schema.sql](database/schema.sql).
 
-**Status:** API autentikasi, stok, pelanggan, nota, serta batch Produksi dan inspeksi QC tersedia. Modul lain mengikuti API contract.
+**Status:** API autentikasi, stok, pelanggan, nota, batch Produksi, inspeksi QC, buku piutang, cicilan nota tempo, serta buku kas bulanan tersedia. Modul lain mengikuti API contract.
 
 ## Menjalankan secara lokal
 

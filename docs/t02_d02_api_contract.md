@@ -143,24 +143,27 @@
 ### D. Pelanggan & Buku Besar Piutang (`T08` — PIC: Dwi)
 | Method | Endpoint | Role | Keterangan |
 | :---: | :--- | :--- | :--- |
-| `GET` | `/customers` | `inventory`, `owner_manager` | Daftar pelanggan + saldo piutang berjalan (dari `v_customer_receivable_balances`). Query: `?search=&customer_type=&has_balance=true`. |
+| `GET` | `/customers` | `inventory`, `owner_manager` | Daftar pelanggan aktif untuk membuat nota. Query `search`, `page`, dan `limit`. |
 | `POST` | `/customers` | `inventory`, `owner_manager` | Tambah pelanggan baru (`customer_code` unik, mis. `TK-SYN-001`). |
 | `PATCH` | `/customers/:id` | `inventory`, `owner_manager` | Ubah profil/termin tempo pelanggan. |
-| `GET` | `/customers/:id/receivables` | `inventory`, `owner_manager` | **Kartu Piutang (Ledger)** per pelanggan: daftar urut `tanggal | uraian | debit | kredit | running_balance` + ringkasan saldo & umur piutang. |
-| `POST` | `/receivables/payments` | `inventory`, `owner_manager` | Catat pembayaran piutang (baris `credit`, mendukung cicilan/pembayaran gabungan tanpa mengikat 1 nota) + opsional otomatis masuk `cash_transactions ('pelunasan_piutang')`. |
+| `GET` | `/receivables` | `owner_manager` | Ringkasan saldo buku piutang per pelanggan, jumlah nota terbuka, nilai lewat jatuh tempo, dan jatuh tempo tertua. Berpaginasi dengan `page` dan `limit`. |
+| `GET` | `/customers/:id/receivables` | `owner_manager` | Profil pelanggan, ringkasan saldo dari buku piutang, daftar entri debit dan kredit beserta saldo berjalan, serta daftar nota tempo terbuka. |
+| `POST` | `/receivables/payments` | `owner_manager` | Catat cicilan atau pelunasan satu nota tempo. Kredit piutang dan `cash_transactions ('pelunasan_piutang')` disimpan dalam satu transaksi. |
 | `POST` | `/receivables/entries` | `owner_manager` | Tambah entri piutang manual (`ongkir` susulan atau `penyesuaian`). |
 
 **Contoh Request `POST /api/v1/receivables/payments`:**
 ```json
 {
-  "customer_id": "3fa85f64-5717-4562-b3fc-2c963f66afa6",
+  "request_id": "cc7c126c-8509-4cdb-93f4-1deefd82623f",
+  "invoice_id": "3fa85f64-5717-4562-b3fc-2c963f66afa6",
   "entry_date": "2026-11-21",
-  "amount": 1500000,
+  "amount": 150000,
   "payment_method": "transfer_bca",
-  "description": "Transfer BCA cicilan piutang [SINTETIS]",
-  "record_to_cash": true
+  "description": "Cicilan piutang [SINTETIS]"
 }
 ```
+
+Respons `201` mengembalikan bukti pembayaran beserta `cash_transaction_id`. Pengiriman ulang oleh akun yang sama dengan `request_id` dan data yang sama mengembalikan bukti tersebut dengan `200`. Pemakaian ulang ID untuk data berbeda menghasilkan `409`. Nominal di atas sisa tagihan menghasilkan `422`.
 
 ---
 
@@ -178,8 +181,11 @@
 | `GET` / `POST` | `/payrolls` | `owner_manager` | Buat periode gaji 2 mingguan & hitung otomatis slip harian + borongan (menggunakan rumus `Sheet 2` + parameter `craft_bonus_rate` & `prodo_pool_total`). |
 | `GET` | `/payrolls/:id` | `owner_manager` | Detail seluruh slip gaji dalam periode tersebut. |
 | `PATCH` | `/payrolls/:id/finalize` | `owner_manager` | Kunci periode gaji (`paid`) + opsional catat pengeluaran agregat ke `cash_transactions ('gaji_payroll')`. |
-| `GET` / `POST` | `/cash-transactions` | `owner_manager` | Buku kas bulanan (pemasukan/pengeluaran) & filter `?month=YYYY-MM&direction=&category=`. |
-| `GET` | `/cash-transactions/summary` | `owner_manager` | Ringkasan pemasukan, pengeluaran, dan saldo bulanan (dari `v_monthly_cash_summary`). |
+| `GET` | `/cash-transactions/months` | `owner_manager` | Daftar bulan dari bulan berjalan di Jakarta sampai bulan transaksi pertama. |
+| `GET` | `/cash-transactions?month=YYYY-MM` | `owner_manager` | Saldo awal, jumlah pemasukan dan pengeluaran, saldo akhir, serta transaksi dengan saldo berjalan. Cicilan tampil sebagai kategori `pelunasan_piutang`. |
+| `POST` | `/cash-transactions` | `owner_manager` | Catat transaksi manual dengan `request_id`, `transaction_date`, `direction`, `category`, `description`, dan `amount`. Pengiriman ulang data yang sama mengembalikan entri yang sama. |
+| `DELETE` | `/cash-transactions/:id` | `owner_manager` | Hapus transaksi manual. Transaksi otomatis dari nota, piutang, dan payroll dilindungi. |
+| `GET` | `/cash-transactions/summary` | `owner_manager` | Rencana T10 untuk ringkasan lintas bulan dari `v_monthly_cash_summary`. |
 
 #### Kontrak batch dan inspeksi T07
 

@@ -5,6 +5,7 @@ import { requireRole } from '../../middleware/auth.js';
 import { ApiError, asyncHandler, ok, pageMeta } from '../../utils/http.js';
 import { requireUuid, validate } from '../../utils/validate.js';
 import { createInvoice, getInvoice, listInvoices } from './invoices.service.js';
+import { customerLedgerHandlers } from '../receivables/receivables.routes.js';
 
 const canUseInvoices = requireRole('owner_manager', 'inventory');
 const uuid = Joi.string().guid({ version: ['uuidv4'] });
@@ -80,6 +81,8 @@ customerRoutes.get('/', canUseInvoices, asyncHandler(async (req, res) => {
   ]);
   return ok(res, data.rows, { meta: pageMeta(filters, count.rows[0].total) });
 }));
+
+customerRoutes.get('/:id/receivables', ...customerLedgerHandlers);
 
 customerRoutes.post('/', canUseInvoices, asyncHandler(async (req, res) => {
   const b = validate(customerCreate, req.body);

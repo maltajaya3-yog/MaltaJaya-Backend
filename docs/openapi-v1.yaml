@@ -63,6 +63,7 @@ components:
                 - STOCK_UNINITIALIZED
                 - INSUFFICIENT_STOCK
                 - QC_QTY_EXCEEDS_AVAILABLE
+                - PAYMENT_EXCEEDS_OUTSTANDING
                 - INVALID_STATUS_TRANSITION
                 - AI_SERVICE_UNAVAILABLE
                 - AI_QUOTA_EXCEEDED
@@ -368,29 +369,100 @@ components:
                   credit: { type: integer, format: int64 }
                   full_name: { type: string }
 
+    ReceivableCustomer:
+      type: object
+      required: [id, customer_code, name]
+      properties:
+        id: { type: string, format: uuid }
+        customer_code: { type: string }
+        name: { type: string }
+        city: { type: string, nullable: true }
+        phone: { type: string, nullable: true }
+        default_term_days: { type: integer }
+
+    ReceivableBalance:
+      type: object
+      required: [current_balance, open_invoice_count, overdue_balance, next_due_date, max_days_overdue]
+      properties:
+        current_balance: { type: integer, format: int64, description: Debit dikurangi kredit dari buku piutang. }
+        open_invoice_count: { type: integer, minimum: 0 }
+        overdue_balance: { type: integer, format: int64, minimum: 0 }
+        next_due_date: { type: string, format: date, nullable: true, description: Tanggal jatuh tempo tertua dari nota terbuka. }
+        max_days_overdue: { type: integer, minimum: 0 }
+
+    ReceivableSummaryRow:
+      allOf:
+        - $ref: '#/components/schemas/ReceivableBalance'
+        - type: object
+          required: [customer]
+          properties:
+            customer: { $ref: '#/components/schemas/ReceivableCustomer' }
+
+    ReceivableLedgerTotals:
+      allOf:
+        - $ref: '#/components/schemas/ReceivableBalance'
+        - type: object
+          required: [total_debit, total_credit]
+          properties:
+            total_debit: { type: integer, format: int64, minimum: 0 }
+            total_credit: { type: integer, format: int64, minimum: 0 }
+
+    ReceivableEntry:
+      type: object
+      required: [id, entry_date, entry_type, description, debit, credit, running_balance]
+      properties:
+        id: { type: string, format: uuid }
+        invoice_id: { type: string, format: uuid, nullable: true }
+        invoice_number: { type: string, nullable: true }
+        entry_date: { type: string, format: date }
+        due_date: { type: string, format: date, nullable: true }
+        entry_type: { type: string, enum: [bon, ongkir, pembayaran, penyesuaian] }
+        description: { type: string }
+        debit: { type: integer, format: int64 }
+        credit: { type: integer, format: int64 }
+        running_balance: { type: integer, format: int64 }
+
+    ReceivableOpenInvoice:
+      type: object
+      required: [id, invoice_number, invoice_date, total_amount, outstanding, payment_status]
+      properties:
+        id: { type: string, format: uuid }
+        invoice_number: { type: string }
+        invoice_date: { type: string, format: date }
+        due_date: { type: string, format: date, nullable: true }
+        total_amount: { type: integer, format: int64 }
+        outstanding: { type: integer, format: int64, minimum: 1 }
+        payment_status: { type: string, enum: [belum_lunas, jatuh_tempo] }
+
     ReceivablePaymentRequest:
       type: object
-      required: [customer_id, amount, payment_method, description]
+      required: [request_id, invoice_id, entry_date, amount, payment_method]
       properties:
-        customer_id:
-          type: string
-          format: uuid
-        entry_date:
-          type: string
-          format: date
-        amount:
-          type: integer
-          format: int64
-          minimum: 1
-        payment_method:
-          type: string
-          enum: [tunai, transfer_bca, transfer_lain, lainnya]
-        description:
-          type: string
-          example: Transfer BCA cicilan piutang [SINTETIS]
-        record_to_cash:
-          type: boolean
-          default: true
+        request_id: { type: string, format: uuid }
+        invoice_id: { type: string, format: uuid }
+        entry_date: { type: string, format: date }
+        amount: { type: integer, format: int64, minimum: 1, maximum: 9007199254740991 }
+        payment_method: { type: string, enum: [tunai, transfer_bca, transfer_lain, lainnya] }
+        description: { type: string, nullable: true, maxLength: 120 }
+
+    ReceivablePaymentResponse:
+      type: object
+      required: [success, data]
+      properties:
+        success: { type: boolean }
+        message: { type: string }
+        data:
+          type: object
+          required: [id, customer_id, invoice_id, entry_date, amount, payment_method, description, cash_transaction_id]
+          properties:
+            id: { type: string, format: uuid }
+            customer_id: { type: string, format: uuid }
+            invoice_id: { type: string, format: uuid }
+            entry_date: { type: string, format: date }
+            amount: { type: integer, format: int64 }
+            payment_method: { type: string, enum: [tunai, transfer_bca, transfer_lain, lainnya] }
+            description: { type: string }
+            cash_transaction_id: { type: string, format: uuid }
 
     AiRiskPredictPayload:
       type: object
@@ -792,11 +864,39 @@ paths:
         "201":
           description: Pelanggan ditambahkan
 
+  /receivables:
+    get:
+      tags: [Customers & Receivables]
+      security: [{ BearerAuth: [] }]
+      summary: Ringkasan piutang pelanggan (owner_manager)
+      parameters:
+        - name: page
+          in: query
+          schema: { type: integer, minimum: 1, default: 1 }
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 100, default: 25 }
+      responses:
+        "200":
+          description: Saldo per pelanggan dan ringkasan nota terbuka
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean }
+                  data:
+                    type: array
+                    items: { $ref: '#/components/schemas/ReceivableSummaryRow' }
+                  meta: { $ref: '#/components/schemas/PaginationMeta' }
+        "403":
+          description: Peran tidak berwenang melihat piutang
+
   /customers/{id}/receivables:
     get:
       tags: [Customers & Receivables]
       security: [{ BearerAuth: [] }]
-      summary: Kartu buku besar (ledger) piutang per pelanggan dengan running balance
+      summary: Buku piutang per pelanggan (owner_manager)
       parameters:
         - name: id
           in: path
@@ -804,13 +904,36 @@ paths:
           schema: { type: string, format: uuid }
       responses:
         "200":
-          description: Daftar entri ledger piutang
+          description: Ringkasan saldo buku, entri ledger, dan nota tempo terbuka
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean }
+                  data:
+                    type: object
+                    required: [customer, summary, entries, open_invoices]
+                    properties:
+                      customer: { $ref: '#/components/schemas/ReceivableCustomer' }
+                      summary: { $ref: '#/components/schemas/ReceivableLedgerTotals' }
+                      entries:
+                        type: array
+                        items: { $ref: '#/components/schemas/ReceivableEntry' }
+                      open_invoices:
+                        type: array
+                        items: { $ref: '#/components/schemas/ReceivableOpenInvoice' }
+        "403":
+          description: Peran tidak berwenang melihat piutang
+        "404":
+          description: Pelanggan tidak ditemukan
 
   /receivables/payments:
     post:
       tags: [Customers & Receivables]
       security: [{ BearerAuth: [] }]
-      summary: Catat pembayaran/cicilan piutang pelanggan
+      summary: Catat pembayaran satu nota tempo dan pemasukan kas
+      description: Khusus owner_manager. Gunakan request_id dan data yang sama saat mengirim ulang permintaan.
       requestBody:
         required: true
         content:
@@ -819,7 +942,25 @@ paths:
               $ref: "#/components/schemas/ReceivablePaymentRequest"
       responses:
         "201":
-          description: Pembayaran piutang tercatat
+          description: Kredit piutang dan pemasukan kas tercatat
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ReceivablePaymentResponse' }
+        "200":
+          description: Bukti pembayaran yang sama dikembalikan saat permintaan diulang
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ReceivablePaymentResponse' }
+        "400":
+          description: Data pembayaran atau tanggal tidak valid
+        "403":
+          description: Peran tidak berwenang mencatat pembayaran
+        "404":
+          description: Nota tidak ditemukan
+        "409":
+          description: ID permintaan dipakai untuk pembayaran lain atau nota tidak dapat dibayar
+        "422":
+          description: Jumlah pembayaran melebihi sisa tagihan nota
 
   /production-qc:
     get:
@@ -1049,21 +1190,117 @@ paths:
         "201":
           description: Periode payroll dibuat
 
+  /cash-transactions/months:
+    get:
+      tags: [Payroll & Cash]
+      security: [{ BearerAuth: [] }]
+      summary: Daftar bulan kas dari bulan berjalan sampai bulan transaksi pertama
+      responses:
+        "200":
+          description: Daftar bulan YYYY-MM berurutan dari bulan berjalan
+        "403":
+          description: Peran tidak berwenang melihat kas
+
   /cash-transactions:
     get:
       tags: [Payroll & Cash]
       security: [{ BearerAuth: [] }]
-      summary: Daftar transaksi kas bulanan (owner_manager)
+      summary: Buku kas bulanan (owner_manager)
+      parameters:
+        - name: month
+          in: query
+          required: true
+          schema: { type: string, pattern: '^[0-9]{4}-(0[1-9]|1[0-2])$' }
       responses:
         "200":
-          description: Daftar transaksi kas
+          description: Saldo awal, pemasukan, pengeluaran, saldo akhir, dan transaksi dengan saldo berjalan
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, data]
+                properties:
+                  success: { type: boolean }
+                  data:
+                    type: object
+                    required: [month, opening_balance, total_in, total_out, closing_balance, transactions]
+                    properties:
+                      month: { type: string }
+                      opening_balance: { type: integer, format: int64 }
+                      total_in: { type: integer, format: int64 }
+                      total_out: { type: integer, format: int64 }
+                      closing_balance: { type: integer, format: int64 }
+                      transactions:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            id: { type: string, format: uuid }
+                            transaction_date: { type: string, format: date }
+                            direction: { type: string, enum: [in, out] }
+                            category: { type: string }
+                            description: { type: string }
+                            amount: { type: integer, format: int64 }
+                            reference_type: { type: string, nullable: true }
+                            reference_id: { type: string, format: uuid, nullable: true }
+                            is_automatic: { type: boolean }
+                            running_balance: { type: integer, format: int64 }
+        "400":
+          description: Bulan tidak valid
+        "403":
+          description: Peran tidak berwenang melihat kas
     post:
       tags: [Payroll & Cash]
       security: [{ BearerAuth: [] }]
-      summary: Catat transaksi kas masuk/keluar (owner_manager)
+      summary: Catat transaksi kas manual (owner_manager)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [request_id, transaction_date, direction, category, description, amount]
+              properties:
+                request_id: { type: string, format: uuid }
+                transaction_date: { type: string, format: date }
+                direction: { type: string, enum: [in, out] }
+                category:
+                  type: string
+                  enum: [paket_cod, operasional, lainnya]
+                  description: Untuk pemasukan manual gunakan lainnya.
+                description: { type: string, maxLength: 120 }
+                amount: { type: integer, minimum: 1, maximum: 1000000000 }
       responses:
+        "200":
+          description: Permintaan ulang mengembalikan transaksi yang sudah ada
         "201":
-          description: Transaksi kas tercatat
+          description: Transaksi kas manual tercatat
+        "400":
+          description: Data transaksi tidak valid
+        "403":
+          description: Peran tidak berwenang mencatat kas
+        "409":
+          description: ID permintaan sudah dipakai untuk transaksi lain
+
+  /cash-transactions/{id}:
+    delete:
+      tags: [Payroll & Cash]
+      security: [{ BearerAuth: [] }]
+      summary: Hapus transaksi kas manual (owner_manager)
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Transaksi manual dihapus
+        "403":
+          description: Peran tidak berwenang menghapus transaksi kas
+        "404":
+          description: Transaksi kas tidak ditemukan
+        "409":
+          description: Transaksi otomatis tidak dapat dihapus dari buku kas
 
   /ai/receivable-risk/{customer_id}:
     post:

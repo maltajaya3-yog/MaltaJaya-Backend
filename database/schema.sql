@@ -227,6 +227,7 @@ CREATE TABLE IF NOT EXISTS receivable_entries (
     credit          BIGINT NOT NULL DEFAULT 0 CHECK (credit >= 0),
     payment_method  VARCHAR(30)
                     CHECK (payment_method IN ('tunai', 'transfer_bca', 'transfer_lain', 'lainnya')),
+    request_fingerprint CHAR(64),
     created_by      UUID NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
     created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     CHECK ((debit > 0 AND credit = 0) OR (credit > 0 AND debit = 0))

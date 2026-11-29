@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { query, withTransaction } from '../../db.js';
 import { applyMovement, lockProduct } from '../stock/stock.service.js';
 import { ApiError } from '../../utils/http.js';
+import { invoiceOutstandingSql, invoicePaymentTotalsJoin, jakartaTodaySql } from './invoiceBalances.js';
 
 const projection = `
   SELECT i.id, i.invoice_number, i.invoice_date::text, i.payment_type, i.due_date::text,
@@ -13,18 +14,16 @@ const projection = `
          u.full_name AS created_by_name,
          COALESCE(lines.quantity, 0) AS quantity,
          CASE WHEN i.payment_type = 'tempo'
-           THEN GREATEST(0, i.total_amount - COALESCE(paid.amount, 0)) ELSE 0 END AS outstanding
+           THEN ${invoiceOutstandingSql} ELSE 0 END AS outstanding
   FROM sales_invoices i
   LEFT JOIN customers c ON c.id = i.customer_id
   JOIN users u ON u.id = i.created_by
   LEFT JOIN LATERAL (SELECT SUM(qty) AS quantity FROM invoice_items WHERE invoice_id = i.id) lines ON TRUE
-  LEFT JOIN LATERAL (
-    SELECT SUM(credit) AS amount FROM receivable_entries WHERE invoice_id = i.id AND entry_type = 'pembayaran'
-  ) paid ON TRUE`;
+  ${invoicePaymentTotalsJoin}`;
 
 const statusProjection = `SELECT data.*,
   CASE WHEN outstanding = 0 THEN 'lunas'
-       WHEN due_date::date < (NOW() AT TIME ZONE 'Asia/Jakarta')::date THEN 'jatuh_tempo'
+       WHEN due_date::date < ${jakartaTodaySql} THEN 'jatuh_tempo'
        ELSE 'belum_lunas' END AS payment_status
   FROM data`;
 
