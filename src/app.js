@@ -9,6 +9,7 @@ import authRoutes from './modules/auth/auth.routes.js';
 import productRoutes from './modules/products/products.routes.js';
 import stockMovementRoutes from './modules/stock/stockMovements.routes.js';
 import { customerRoutes, invoiceRoutes } from './modules/invoices/invoices.routes.js';
+import productionQcRoutes from './modules/productionQc/productionQc.routes.js';
 import userRoutes from './modules/users/users.routes.js';
 import { ok } from './utils/http.js';
 
@@ -52,6 +53,7 @@ api.use('/stock-movements', requireAuth, stockMovementRoutes);
 api.use('/users', requireAuth, userRoutes);
 api.use('/customers', requireAuth, customerRoutes);
 api.use('/invoices', requireAuth, invoiceRoutes);
+api.use('/production-qc', requireAuth, productionQcRoutes);
 
 app.use('/api/v1', api);
 app.use(notFound);

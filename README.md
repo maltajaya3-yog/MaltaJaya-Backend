@@ -3,7 +3,7 @@
 REST API `/api/v1` untuk Sistem Operasional Maltajaya (Express + PostgreSQL via `pg`).
 Dokumen rancangan ada di [docs/](docs/) dan skema database di [database/schema.sql](database/schema.sql).
 
-**Status:** modul autentikasi dan modul stok (produk, foto produk, mutasi stok) sudah jalan. Modul lain mengikuti API contract.
+**Status:** API autentikasi, stok, pelanggan, nota, serta batch Produksi dan inspeksi QC tersedia. Modul lain mengikuti API contract.
 
 ## Menjalankan secara lokal
 
@@ -21,6 +21,10 @@ npm run dev               # API di http://localhost:5000/api/v1
 Opsional: `npm run seed:products` mengisi 12 produk contoh **sintetis** (aman dijalankan ulang).
 
 Kalau port 5432 sudah dipakai PostgreSQL lain, ganti `POSTGRES_PORT` (mis. `5433`) dan port di `DATABASE_URL`.
+
+Untuk verifikasi Produksi–QC, siapkan database PostgreSQL uji lokal yang sudah dimigrasi, isi
+`TEST_DATABASE_URL` dengan koneksinya, lalu jalankan `node scripts/verify-t07.js`.
+Skrip memakai database dengan nama berakhiran `_qa` atau `_test` dan membuat data sintetis.
 
 ## Struktur kode
 

@@ -64,7 +64,8 @@ erDiagram
 ### Domain 4 — Produksi/QC, Absensi, Payroll & Kas (`T07`, `T09`, `T10` — Arif)
 | Tabel | Fungsi Utama | Keputusan Desain Kunci |
 | :--- | :--- | :--- |
-| `production_qc_records` | Catatan hasil produksi dan inspeksi QC. | Hanya `passed_qty` saat `qc_status = 'passed'` yang memicu `stock_movements ('qc_in')`. Dilengkapi `stock_added_at` agar tidak menambah stok 2x. |
+| `production_qc_records` | Ringkasan satu batch produksi. | `passed_qty` dan `rejected_qty` bersifat kumulatif. `rework_qty` adalah jumlah yang sedang diperbaiki. |
+| `production_qc_events` | Riwayat inspeksi dan pengembalian dari perbaikan per batch. | Satu baris per aksi, satu mutasi `qc_in` untuk setiap inspeksi yang meloloskan unit. |
 | `daily_attendances` | Absensi karyawan harian (M, L, T, P dari `Sheet 2`). | Mencatat `work_day_credit` (`NUMERIC` agar mendukung `1.5`), `overtime_hours`, `late_minutes`, dan `craft_bonus_eligible`. |
 | `payroll_periods` & `payroll_items` | Rekap gaji 2 mingguan (harian + borongan + alokasi Prodo). | Parameter `craft_bonus_rate` (default Rp10.000) dan `prodo_pool_total` dapat diubah per periode sesuai rencana mitigasi risiko Project Plan. |
 | `cash_transactions` | Pencatatan pemasukan (`in`) & pengeluaran (`out`) kas bulanan. | Mendukung kategori kas nyata dari Gambar 1 (`tambah_modal`, `gaji_payroll`, `kasbon_karyawan`, `cicilan_kasbon`, `operasional`, `paket_cod`, dll.). |
@@ -95,7 +96,14 @@ erDiagram
 3. **Normalisasi & Anti-Merge SKU:** API menormalisasi `sku_code` (`UPPER` + `TRIM`) sebelum `INSERT/UPDATE` agar sesuai constraint DB. Saat impor katalog dari Excel nanti, baris dengan kode bentrok atau kosong **tidak digabung otomatis** dan harus ditandai untuk konfirmasi Maltajaya terlebih dahulu.
 4. **Cetak Ulang Nota:** Hanya menaikkan `sales_invoices.print_count` — **tidak pernah** menyentuh stok maupun ledger piutang.
 5. **Pembatalan Nota (`POST /api/v1/invoices/:id/void`):** Mengubah status menjadi `void`, mengembalikan stok via `stock_movements ('invoice_void_in')`, dan membuat baris `penyesuaian` pada piutang/kas jika relevan.
-6. **Lolos QC (`PATCH /api/v1/production-qc/:id/inspect`):** Hanya jika `stock_added_at IS NULL` dan `passed_qty > 0`, tambahkan `products.current_stock`, catat `stock_movements ('qc_in')`, dan set `stock_added_at = NOW()`.
+6. **Inspeksi QC dan perbaikan (T07):** Kunci baris batch sebelum mengecek `request_id` dan jumlah yang tersedia. Simpan catatan aksi, perubahan ringkasan batch, serta mutasi stok dalam satu transaksi. Tabel riwayat tersedia melalui [migrasi T07](../database/migrations/004_production_qc_events.sql).
+
+   - Batch tetap memakai ID semula. `pending_qc_qty = produced_qty - passed_qty - rework_qty - rejected_qty`. Semua jumlah nonnegatif.
+   - Inspeksi mengambil unit dari antrean dan mencatat distribusinya sebagai lolos, perbaikan, atau ditolak. Aksi selesai perbaikan mengurangi `rework_qty` sehingga unit kembali tersedia untuk inspeksi.
+   - Turunkan `qc_status` dari saldo: `pending` jika antrean masih berisi unit, `rework` jika antrean kosong dan perbaikan masih berjalan, `passed` jika keduanya kosong dan ada unit lolos, serta `rejected` jika seluruh batch ditolak.
+   - `production_qc_events` menyimpan ID catatan, FK batch, ID permintaan, jenis aksi (`inspection` atau `rework_completed`), pelaku, tanggal aksi, jumlah per aksi, catatan opsional, sidik payload, dan snapshot saldo setelah aksi. Pasang constraint unik pada `(batch_id, request_id)`. Cocokkan aksi dan sidik payload sebelum mengembalikan hasil awal pada retry.
+   - Untuk setiap aksi inspeksi dengan jumlah lolos positif, gunakan layanan mutasi stok yang sudah ada dan rujuk ke ID catatan inspeksi. Saldo awal produk harus sudah diverifikasi, termasuk saldo fisik nol. Jika belum, batalkan seluruh transaksi inspeksi dengan `422 STOCK_UNINITIALIZED`. `stock_added_at` pada batch menyimpan waktu penambahan terakhir untuk audit. Pencegahan duplikasi berlaku per aksi.
+   - Dasar rekap borongan adalah jumlah lolos per catatan inspeksi, dikelompokkan menurut tanggal inspeksi dan perajin batch. Jumlah kumulatif pada batch dipakai untuk ringkasan.
 
 ---
 

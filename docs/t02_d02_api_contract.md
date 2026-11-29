@@ -59,9 +59,11 @@
 | `404` | `NOT_FOUND` | Resource (`id` / `sku_code`) tidak ditemukan. |
 | `409` | `DUPLICATE_SKU` / `DUPLICATE_CODE` | `sku_code`, `customer_code`, atau `username` sudah terdaftar. |
 | `422` | `PRICE_UNVERIFIED` | Produk memiliki `selling_price = null`; konfirmasi nota ditolak. |
-| `422` | `STOCK_UNINITIALIZED` | Produk memiliki `stock_initialized_at = null` ("Belum ada saldo awal"); konfirmasi nota ditolak. |
+| `422` | `STOCK_UNINITIALIZED` | Saldo awal produk belum diverifikasi saat konfirmasi nota atau saat inspeksi akan menambah stok. |
 | `422` | `INSUFFICIENT_STOCK` | Jumlah pesanan melebihi `current_stock`. |
-| `409` | `INVALID_STATUS_TRANSITION` | Nota sudah `confirmed`/`void` atau QC sudah menambah stok (`stock_added_at != null`). |
+| `422` | `QC_QTY_EXCEEDS_AVAILABLE` | Jumlah yang diperiksa melebihi antrean QC, atau jumlah yang dikembalikan melebihi unit yang sedang diperbaiki. |
+| `409` | `REQUEST_CONFLICT` | ID permintaan sudah dipakai untuk aksi atau isi permintaan yang berbeda. |
+| `409` | `INVALID_STATUS_TRANSITION` | Aksi tidak diizinkan pada status transaksi saat ini. |
 | `503` | `AI_SERVICE_UNAVAILABLE` | Layanan FastAPI *timeout* / *cold start* / tidak terjangkau (frontend tampilkan pesan ramah, pencatatan utama tetap normal). |
 
 ---
@@ -165,8 +167,12 @@
 ### E. Produksi/QC, Payroll & Kas (`T07`, `T09`, `T10` — Koordinasi Arif & Khairunnisa)
 | Method | Endpoint | Role | Keterangan |
 | :---: | :--- | :--- | :--- |
-| `GET` / `POST` | `/production-qc` | `produksi`, `qc`, `inventory`, `owner_manager` | Daftar & input hasil produksi (`POST` oleh `produksi`/`owner_manager`, status awal `pending`). |
-| `PATCH` | `/production-qc/:id/inspect` | `qc`, `owner_manager` | Input hasil inspeksi QC (`passed_qty`, `rework_qty`, `rejected_qty`). Jika `passed_qty > 0` dan `stock_added_at IS NULL`, otomatis menambah `products.current_stock` + catat `stock_movements ('qc_in')`. |
+| `GET` | `/production-qc` | `produksi`, `qc`, `inventory`, `owner_manager` | Daftar batch berpaginasi. Filter `?queue=pending` untuk unit menunggu QC dan `?queue=rework` untuk unit dalam perbaikan. |
+| `POST` | `/production-qc` | `produksi`, `owner_manager` | Buat batch dari `product_id`, `employee_id`, `production_date`, dan `produced_qty`. Produk dan perajin borongan harus aktif. Server menetapkan kode batch dan status awal `pending`. |
+| `GET` | `/production-qc/artisans` | `produksi`, `owner_manager` | Daftar perajin borongan aktif untuk pemilih batch. Respons berisi ID, kode, dan nama perajin. |
+| `GET` | `/production-qc/inspections` | `qc`, `owner_manager` | Riwayat inspeksi berpaginasi. Filter opsional `?batch_id=<uuid>`. |
+| `PATCH` | `/production-qc/:id/inspect` | `qc`, `owner_manager` | Catat satu inspeksi dari unit yang sedang menunggu QC. Hanya unit lolos pada inspeksi ini yang menambah stok. |
+| `POST` | `/production-qc/:id/rework-complete` | `produksi`, `owner_manager` | Kembalikan unit yang selesai diperbaiki ke antrean QC pada batch yang sama. |
 | `GET` / `POST` / `PATCH` | `/employees` | `owner_manager` | Master karyawan harian, borongan, dan Prodo (`T09`). |
 | `GET` / `POST` | `/attendances` | `owner_manager` | Input/rekap absensi harian (`M`, `L`, `T` menit, `P` premi). |
 | `GET` / `POST` | `/payrolls` | `owner_manager` | Buat periode gaji 2 mingguan & hitung otomatis slip harian + borongan (menggunakan rumus `Sheet 2` + parameter `craft_bonus_rate` & `prodo_pool_total`). |
@@ -174,6 +180,15 @@
 | `PATCH` | `/payrolls/:id/finalize` | `owner_manager` | Kunci periode gaji (`paid`) + opsional catat pengeluaran agregat ke `cash_transactions ('gaji_payroll')`. |
 | `GET` / `POST` | `/cash-transactions` | `owner_manager` | Buku kas bulanan (pemasukan/pengeluaran) & filter `?month=YYYY-MM&direction=&category=`. |
 | `GET` | `/cash-transactions/summary` | `owner_manager` | Ringkasan pemasukan, pengeluaran, dan saldo bulanan (dari `v_monthly_cash_summary`). |
+
+#### Kontrak batch dan inspeksi T07
+
+- Respons batch memuat ID, kode, dan nama produk, identitas perajin, serta `produced_qty`, `pending_qc_qty`, `passed_qty`, `rework_qty`, dan `rejected_qty`. Keempat jumlah hasil dan antrean selalu berjumlah `produced_qty`. Daftar inspeksi juga memuat kode batch, nama produk, perajin, dan pemeriksa.
+- `PATCH /production-qc/:id/inspect` menerima `request_id` (UUID), `operation_date`, `passed_qty`, `rework_qty`, `rejected_qty`, dan `notes` opsional. Jumlah pada payload berlaku untuk pemeriksaan ini. Total harus positif dan paling banyak sebesar `pending_qc_qty`. Inspeksi boleh memproses sebagian antrean.
+- `POST /production-qc/:id/rework-complete` menerima `request_id`, `operation_date`, `repaired_qty`, dan `notes` opsional. Jumlah harus positif dan paling banyak sebesar `rework_qty`. Aksi ini memindahkan unit dari perbaikan ke antrean QC tanpa membuat mutasi stok.
+- Kedua aksi mengembalikan `200` dengan `data.batch` (saldo batch setelah aksi) dan `data.event` (catatan aksi). Jika ID dan isi permintaan yang sama dikirim ulang untuk aksi yang sama pada batch tersebut, API mengembalikan hasil awal. Isi atau aksi berbeda dengan ID yang sama mengembalikan `409 REQUEST_CONFLICT`. Pengguna tetap harus berwenang pada setiap request.
+- Referensi `stock_movements` memakai `reference_type = 'production_qc'` dan `reference_id = event.id`. Hanya inspeksi dengan `passed_qty > 0` yang mencatat `qc_in`. Pemeriksaan, perubahan saldo batch, dan mutasi stok disimpan dalam satu transaksi.
+- Skenario uji dengan saldo awal **7** dan batch **10**: inspeksi **8 lolos + 2 perbaikan** menghasilkan saldo **15**. Produksi mengembalikan **2** unit ke antrean, saldo tetap **15**. Inspeksi kedua meloloskan **2**, saldo menjadi **17**. Ulangi masing-masing aksi dengan ID semula dan pastikan riwayat tetap berisi dua mutasi, **+8** dan **+2**.
 
 ---
 
