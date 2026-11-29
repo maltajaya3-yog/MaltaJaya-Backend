@@ -48,6 +48,8 @@ CREATE INDEX IF NOT EXISTS idx_employees_type_active
 CREATE TABLE IF NOT EXISTS users (
     id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     username        VARCHAR(50) NOT NULL UNIQUE,
+    -- Login memakai email + password. Disimpan huruf kecil agar unik tanpa beda kapital.
+    email           VARCHAR(254) NOT NULL UNIQUE CHECK (email = LOWER(BTRIM(email)) AND email LIKE '%_@_%'),
     password_hash   VARCHAR(255) NOT NULL,
     full_name       VARCHAR(120) NOT NULL,
     role            VARCHAR(20) NOT NULL CHECK (role IN ('inventory', 'produksi', 'qc', 'owner_manager')),
@@ -101,7 +103,13 @@ CREATE TABLE IF NOT EXISTS products (
     piecework_rate       BIGINT NOT NULL DEFAULT 0 CHECK (piecework_rate >= 0),
     current_stock        INTEGER NOT NULL DEFAULT 0 CHECK (current_stock >= 0),
     stock_initialized_at TIMESTAMPTZ,
+    -- Path relatif foto produk di folder uploads (mis. products/<uuid>.webp); NULL = belum ada foto.
+    image_path           VARCHAR(255),
     is_active            BOOLEAN NOT NULL DEFAULT TRUE,
+    -- Riwayat hapus: produk tidak dihapus permanen, hanya diarsipkan (is_active = FALSE).
+    deleted_at           TIMESTAMPTZ,
+    deleted_by           UUID REFERENCES users(id) ON DELETE SET NULL,
+    delete_reason        TEXT,
     created_at           TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at           TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
@@ -146,11 +154,18 @@ CREATE INDEX IF NOT EXISTS idx_stock_movements_ref
 -- =============================================================================
 
 -- 6. Header Nota Penjualan A4
+CREATE SEQUENCE IF NOT EXISTS sales_invoice_number_seq;
+
 CREATE TABLE IF NOT EXISTS sales_invoices (
     id                UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     invoice_number    VARCHAR(40) NOT NULL UNIQUE,
     invoice_date      DATE NOT NULL DEFAULT CURRENT_DATE,
-    customer_id       UUID NOT NULL REFERENCES customers(id) ON DELETE RESTRICT,
+    customer_id       UUID REFERENCES customers(id) ON DELETE RESTRICT,
+    buyer_name_snapshot VARCHAR(150),
+    buyer_code_snapshot VARCHAR(32),
+    buyer_city_snapshot VARCHAR(100),
+    buyer_phone_snapshot VARCHAR(30),
+    request_fingerprint CHAR(64),
     payment_type      VARCHAR(20) NOT NULL CHECK (payment_type IN ('tunai', 'tempo')),
     due_date          DATE,
     subtotal          BIGINT NOT NULL DEFAULT 0 CHECK (subtotal >= 0),
@@ -212,6 +227,7 @@ CREATE TABLE IF NOT EXISTS receivable_entries (
     credit          BIGINT NOT NULL DEFAULT 0 CHECK (credit >= 0),
     payment_method  VARCHAR(30)
                     CHECK (payment_method IN ('tunai', 'transfer_bca', 'transfer_lain', 'lainnya')),
+    request_fingerprint CHAR(64),
     created_by      UUID NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
     created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     CHECK ((debit > 0 AND credit = 0) OR (credit > 0 AND debit = 0))
@@ -256,6 +272,35 @@ CREATE INDEX IF NOT EXISTS idx_production_qc_date_status
 CREATE INDEX IF NOT EXISTS idx_production_qc_employee
     ON production_qc_records (employee_id, production_date DESC);
 
+-- Riwayat inspeksi dan pengembalian unit dari perbaikan (T07)
+CREATE TABLE IF NOT EXISTS production_qc_events (
+    id                  UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    batch_id            UUID NOT NULL REFERENCES production_qc_records(id) ON DELETE RESTRICT,
+    request_id          UUID NOT NULL,
+    event_type          VARCHAR(20) NOT NULL CHECK (event_type IN ('inspection', 'rework_completed')),
+    actor_id            UUID NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+    operation_date      DATE NOT NULL,
+    passed_qty          INTEGER NOT NULL CHECK (passed_qty >= 0),
+    rework_qty          INTEGER NOT NULL CHECK (rework_qty >= 0),
+    rejected_qty        INTEGER NOT NULL CHECK (rejected_qty >= 0),
+    repaired_qty        INTEGER NOT NULL CHECK (repaired_qty >= 0),
+    notes               VARCHAR(500),
+    request_fingerprint CHAR(64) NOT NULL,
+    batch_snapshot      JSONB NOT NULL,
+    created_at          TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    UNIQUE (batch_id, request_id),
+    CHECK (
+        (event_type = 'inspection' AND repaired_qty = 0 AND (passed_qty > 0 OR rework_qty > 0 OR rejected_qty > 0))
+        OR (event_type = 'rework_completed' AND repaired_qty > 0 AND passed_qty = 0 AND rework_qty = 0 AND rejected_qty = 0)
+    )
+);
+
+CREATE INDEX IF NOT EXISTS idx_production_qc_events_inspection_date
+    ON production_qc_events (operation_date DESC, created_at DESC, id DESC) WHERE event_type = 'inspection';
+
+CREATE INDEX IF NOT EXISTS idx_production_qc_events_batch_inspection_date
+    ON production_qc_events (batch_id, operation_date DESC, created_at DESC, id DESC) WHERE event_type = 'inspection';
+
 -- 10. Absensi Harian Karyawan (M = Masuk, L = Lembur jam, T = Telat menit, P = Premi)
 CREATE TABLE IF NOT EXISTS daily_attendances (
     id                   UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -268,6 +313,7 @@ CREATE TABLE IF NOT EXISTS daily_attendances (
     notes                TEXT,
     recorded_by          UUID NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
     created_at           TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    revision             INTEGER NOT NULL DEFAULT 1 CHECK (revision > 0),
     UNIQUE (employee_id, attendance_date)
 );
 
@@ -311,6 +357,7 @@ CREATE TABLE IF NOT EXISTS payroll_items (
     other_deduction        BIGINT NOT NULL DEFAULT 0 CHECK (other_deduction >= 0),
     net_pay                BIGINT NOT NULL DEFAULT 0,
     notes                  TEXT,
+    source_details         JSONB,
     created_at             TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     UNIQUE (payroll_period_id, employee_id)
 );

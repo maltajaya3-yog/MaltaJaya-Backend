@@ -29,7 +29,7 @@ erDiagram
     products ||--o{ production_qc_records : "diproduksi"
 
     sales_invoices ||--|{ invoice_items : "berisi_item"
-    sales_invoices ||--o{ receivable_entries : "bon_dan_ongkir"
+    sales_invoices ||--o{ receivable_entries : "bon_ongkir_pembayaran"
 
     employees ||--o{ production_qc_records : "borongan"
     employees ||--o{ daily_attendances : "absen_harian"
@@ -59,14 +59,15 @@ erDiagram
 | :--- | :--- | :--- |
 | `sales_invoices` | Header Nota Penjualan A4 (tunai/tempo). | `invoice_number` unik otomatis (menangani kasus 2 nota di hari sama untuk 1 pelanggan). Menyimpan `shipping_cost`, `shipping_courier`, `stock_deducted_at` (idempotensi agar cetak ulang tidak memotong stok 2x), serta kolom `void` jika nota dibatalkan. |
 | `invoice_items` | Baris barang dalam Nota A4. | Menyimpan **`sku_snapshot`**, **`product_name_snapshot`**, dan **`unit_price_snapshot`** karena terbukti dari `Sheet 3` harga berubah antar tahun. |
-| `receivable_entries` | Buku besar (*ledger*) piutang per pelanggan sesuai Gambar 5. | Mendukung debit (`bon`, `ongkir`) dan kredit (`pembayaran` parsial/gabungan tanpa harus mengikat 1 nota), lengkap dengan `due_date` dan `payment_method` (`tunai`, `transfer_bca`, dll.). |
+| `receivable_entries` | Buku besar (*ledger*) piutang per pelanggan sesuai Gambar 5. | Mendukung debit (`bon`, `ongkir`) dan kredit (`pembayaran`). Pembayaran baru menunjuk satu `invoice_id` dan mencatat `payment_method`. Entri historis tingkat pelanggan dapat memiliki `invoice_id` kosong. |
 
 ### Domain 4 — Produksi/QC, Absensi, Payroll & Kas (`T07`, `T09`, `T10` — Arif)
 | Tabel | Fungsi Utama | Keputusan Desain Kunci |
 | :--- | :--- | :--- |
-| `production_qc_records` | Catatan hasil produksi dan inspeksi QC. | Hanya `passed_qty` saat `qc_status = 'passed'` yang memicu `stock_movements ('qc_in')`. Dilengkapi `stock_added_at` agar tidak menambah stok 2x. |
-| `daily_attendances` | Absensi karyawan harian (M, L, T, P dari `Sheet 2`). | Mencatat `work_day_credit` (`NUMERIC` agar mendukung `1.5`), `overtime_hours`, `late_minutes`, dan `craft_bonus_eligible`. |
-| `payroll_periods` & `payroll_items` | Rekap gaji 2 mingguan (harian + borongan + alokasi Prodo). | Parameter `craft_bonus_rate` (default Rp10.000) dan `prodo_pool_total` dapat diubah per periode sesuai rencana mitigasi risiko Project Plan. |
+| `production_qc_records` | Ringkasan satu batch produksi. | `passed_qty` dan `rejected_qty` bersifat kumulatif. `rework_qty` adalah jumlah yang sedang diperbaiki. |
+| `production_qc_events` | Riwayat inspeksi dan pengembalian dari perbaikan per batch. | Satu baris per aksi, satu mutasi `qc_in` untuk setiap inspeksi yang meloloskan unit. |
+| `daily_attendances` | Absensi karyawan harian (M, L, T, P dari `Sheet 2`). | Mencatat `work_day_credit` (`NUMERIC` agar mendukung `1.5`), `overtime_hours`, `late_minutes`, dan `craft_bonus_eligible`. Kolom `revision` mendeteksi koreksi berdasarkan salinan absensi yang sudah berubah. |
+| `payroll_periods` & `payroll_items` | Rekap gaji 2 mingguan (harian + borongan + alokasi Prodo). | Parameter `craft_bonus_rate` (default Rp10.000) dan `prodo_pool_total` dapat diubah per periode sesuai rencana mitigasi risiko Project Plan. Draf hasil generator menyimpan tarif dan ID sumber pada `payroll_items.source_details`. Slip historis boleh tidak memiliki sumber tersimpan. |
 | `cash_transactions` | Pencatatan pemasukan (`in`) & pengeluaran (`out`) kas bulanan. | Mendukung kategori kas nyata dari Gambar 1 (`tambah_modal`, `gaji_payroll`, `kasbon_karyawan`, `cicilan_kasbon`, `operasional`, `paket_cod`, dll.). |
 
 ### Domain 5 — Modul AI Pendukung (`T13`, `T14` — Naufal, Robbi, Dwi)
@@ -90,12 +91,20 @@ erDiagram
    - Insert `sales_invoices` & `invoice_items` (dengan *snapshot* kode, nama, dan harga).
    - Kurangi `products.current_stock`, insert `stock_movements ('invoice_out')`, dan isi `sales_invoices.stock_deducted_at = NOW()`.
    - Jika `payment_type = 'tempo'`, otomatis insert baris `receivable_entries ('bon')` (dan baris `'ongkir'` jika `shipping_cost > 0`).
+   - Saat cicilan atau pelunasan dicatat, API mengunci nota, memeriksa sisa tagihan, lalu menyimpan kredit piutang dan pemasukan kas dalam satu transaksi. ID entri dan `request_fingerprint` mencegah pencatatan ulang saat permintaan yang sama dikirim kembali.
    - Jika `payment_type = 'tunai'`, otomatis insert baris `cash_transactions ('in', 'penjualan_tunai')`.
 2. **Inisialisasi Saldo Awal Stok (`POST /api/v1/products/:id/initialize-stock`):** Memverifikasi saldo fisik pertama kali (termasuk bila jumlahnya `0`), mencatat `stock_movements ('initial_stock')` jika `qty > 0`, dan mengisi `products.stock_initialized_at = NOW()`. Selama `stock_initialized_at IS NULL`, UI menampilkan status **"Belum ada saldo awal"**.
 3. **Normalisasi & Anti-Merge SKU:** API menormalisasi `sku_code` (`UPPER` + `TRIM`) sebelum `INSERT/UPDATE` agar sesuai constraint DB. Saat impor katalog dari Excel nanti, baris dengan kode bentrok atau kosong **tidak digabung otomatis** dan harus ditandai untuk konfirmasi Maltajaya terlebih dahulu.
 4. **Cetak Ulang Nota:** Hanya menaikkan `sales_invoices.print_count` — **tidak pernah** menyentuh stok maupun ledger piutang.
 5. **Pembatalan Nota (`POST /api/v1/invoices/:id/void`):** Mengubah status menjadi `void`, mengembalikan stok via `stock_movements ('invoice_void_in')`, dan membuat baris `penyesuaian` pada piutang/kas jika relevan.
-6. **Lolos QC (`PATCH /api/v1/production-qc/:id/inspect`):** Hanya jika `stock_added_at IS NULL` dan `passed_qty > 0`, tambahkan `products.current_stock`, catat `stock_movements ('qc_in')`, dan set `stock_added_at = NOW()`.
+6. **Inspeksi QC dan perbaikan (T07):** Kunci baris batch sebelum mengecek `request_id` dan jumlah yang tersedia. Simpan catatan aksi, perubahan ringkasan batch, serta mutasi stok dalam satu transaksi. Tabel riwayat tersedia melalui [migrasi T07](../database/migrations/004_production_qc_events.sql).
+
+   - Batch tetap memakai ID semula. `pending_qc_qty = produced_qty - passed_qty - rework_qty - rejected_qty`. Semua jumlah nonnegatif.
+   - Inspeksi mengambil unit dari antrean dan mencatat distribusinya sebagai lolos, perbaikan, atau ditolak. Aksi selesai perbaikan mengurangi `rework_qty` sehingga unit kembali tersedia untuk inspeksi.
+   - Turunkan `qc_status` dari saldo: `pending` jika antrean masih berisi unit, `rework` jika antrean kosong dan perbaikan masih berjalan, `passed` jika keduanya kosong dan ada unit lolos, serta `rejected` jika seluruh batch ditolak.
+   - `production_qc_events` menyimpan ID catatan, FK batch, ID permintaan, jenis aksi (`inspection` atau `rework_completed`), pelaku, tanggal aksi, jumlah per aksi, catatan opsional, sidik payload, dan snapshot saldo setelah aksi. Pasang constraint unik pada `(batch_id, request_id)`. Cocokkan aksi dan sidik payload sebelum mengembalikan hasil awal pada retry.
+   - Untuk setiap aksi inspeksi dengan jumlah lolos positif, gunakan layanan mutasi stok yang sudah ada dan rujuk ke ID catatan inspeksi. Saldo awal produk harus sudah diverifikasi, termasuk saldo fisik nol. Jika belum, batalkan seluruh transaksi inspeksi dengan `422 STOCK_UNINITIALIZED`. `stock_added_at` pada batch menyimpan waktu penambahan terakhir untuk audit. Pencegahan duplikasi berlaku per aksi.
+   - Dasar rekap borongan adalah jumlah lolos per catatan inspeksi, dikelompokkan menurut tanggal inspeksi dan perajin batch. Jumlah kumulatif pada batch dipakai untuk ringkasan.
 
 ---
 
@@ -109,7 +118,7 @@ erDiagram
 | **Nota Penjualan A4 & Cetak** | ❌ | ❌ | Lihat, Buat, Cetak *(Void: Owner)* | Penuh (termasuk Void) |
 | **Produksi (Input Hasil)** | Lihat, Tambah | Lihat | Lihat | Penuh |
 | **QC (Inspeksi Lolos/Rework → Tambah Stok)** | Lihat status | Lihat, Inspeksi/ACC | Lihat | Penuh |
-| **Pelanggan & Piutang per Toko** | ❌ | ❌ | Lihat, Catat Bayar *(opsional)* | Penuh |
+| **Pelanggan & Piutang per Toko** | ❌ | ❌ | Cari pelanggan dan buat nota tempo | Buku piutang dan pembayaran |
 | **Payroll (Harian & Borongan)** | ❌ | ❌ | ❌ | Penuh |
 | **Kas Bulanan** | ❌ | ❌ | ❌ | Penuh |
 | **Dasbor DS, Skor Risiko & Ringkasan Gen AI** | ❌ | ❌ | ❌ | Penuh |

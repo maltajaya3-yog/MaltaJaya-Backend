@@ -59,9 +59,11 @@
 | `404` | `NOT_FOUND` | Resource (`id` / `sku_code`) tidak ditemukan. |
 | `409` | `DUPLICATE_SKU` / `DUPLICATE_CODE` | `sku_code`, `customer_code`, atau `username` sudah terdaftar. |
 | `422` | `PRICE_UNVERIFIED` | Produk memiliki `selling_price = null`; konfirmasi nota ditolak. |
-| `422` | `STOCK_UNINITIALIZED` | Produk memiliki `stock_initialized_at = null` ("Belum ada saldo awal"); konfirmasi nota ditolak. |
+| `422` | `STOCK_UNINITIALIZED` | Saldo awal produk belum diverifikasi saat konfirmasi nota atau saat inspeksi akan menambah stok. |
 | `422` | `INSUFFICIENT_STOCK` | Jumlah pesanan melebihi `current_stock`. |
-| `409` | `INVALID_STATUS_TRANSITION` | Nota sudah `confirmed`/`void` atau QC sudah menambah stok (`stock_added_at != null`). |
+| `422` | `QC_QTY_EXCEEDS_AVAILABLE` | Jumlah yang diperiksa melebihi antrean QC, atau jumlah yang dikembalikan melebihi unit yang sedang diperbaiki. |
+| `409` | `REQUEST_CONFLICT` | ID permintaan sudah dipakai untuk aksi atau isi permintaan yang berbeda. |
+| `409` | `INVALID_STATUS_TRANSITION` | Aksi tidak diizinkan pada status transaksi saat ini. |
 | `503` | `AI_SERVICE_UNAVAILABLE` | Layanan FastAPI *timeout* / *cold start* / tidak terjangkau (frontend tampilkan pesan ramah, pencatatan utama tetap normal). |
 
 ---
@@ -141,39 +143,63 @@
 ### D. Pelanggan & Buku Besar Piutang (`T08` — PIC: Dwi)
 | Method | Endpoint | Role | Keterangan |
 | :---: | :--- | :--- | :--- |
-| `GET` | `/customers` | `inventory`, `owner_manager` | Daftar pelanggan + saldo piutang berjalan (dari `v_customer_receivable_balances`). Query: `?search=&customer_type=&has_balance=true`. |
+| `GET` | `/customers` | `inventory`, `owner_manager` | Daftar pelanggan aktif untuk membuat nota. Query `search`, `page`, dan `limit`. |
 | `POST` | `/customers` | `inventory`, `owner_manager` | Tambah pelanggan baru (`customer_code` unik, mis. `TK-SYN-001`). |
 | `PATCH` | `/customers/:id` | `inventory`, `owner_manager` | Ubah profil/termin tempo pelanggan. |
-| `GET` | `/customers/:id/receivables` | `inventory`, `owner_manager` | **Kartu Piutang (Ledger)** per pelanggan: daftar urut `tanggal | uraian | debit | kredit | running_balance` + ringkasan saldo & umur piutang. |
-| `POST` | `/receivables/payments` | `inventory`, `owner_manager` | Catat pembayaran piutang (baris `credit`, mendukung cicilan/pembayaran gabungan tanpa mengikat 1 nota) + opsional otomatis masuk `cash_transactions ('pelunasan_piutang')`. |
+| `GET` | `/receivables` | `owner_manager` | Ringkasan saldo buku piutang per pelanggan, jumlah nota terbuka, nilai lewat jatuh tempo, dan jatuh tempo tertua. Berpaginasi dengan `page` dan `limit`. |
+| `GET` | `/customers/:id/receivables` | `owner_manager` | Profil pelanggan, ringkasan saldo dari buku piutang, daftar entri debit dan kredit beserta saldo berjalan, serta daftar nota tempo terbuka. |
+| `POST` | `/receivables/payments` | `owner_manager` | Catat cicilan atau pelunasan satu nota tempo. Kredit piutang dan `cash_transactions ('pelunasan_piutang')` disimpan dalam satu transaksi. |
 | `POST` | `/receivables/entries` | `owner_manager` | Tambah entri piutang manual (`ongkir` susulan atau `penyesuaian`). |
 
 **Contoh Request `POST /api/v1/receivables/payments`:**
 ```json
 {
-  "customer_id": "3fa85f64-5717-4562-b3fc-2c963f66afa6",
+  "request_id": "cc7c126c-8509-4cdb-93f4-1deefd82623f",
+  "invoice_id": "3fa85f64-5717-4562-b3fc-2c963f66afa6",
   "entry_date": "2026-11-21",
-  "amount": 1500000,
+  "amount": 150000,
   "payment_method": "transfer_bca",
-  "description": "Transfer BCA cicilan piutang [SINTETIS]",
-  "record_to_cash": true
+  "description": "Cicilan piutang [SINTETIS]"
 }
 ```
+
+Respons `201` mengembalikan bukti pembayaran beserta `cash_transaction_id`. Pengiriman ulang oleh akun yang sama dengan `request_id` dan data yang sama mengembalikan bukti tersebut dengan `200`. Pemakaian ulang ID untuk data berbeda menghasilkan `409`. Nominal di atas sisa tagihan menghasilkan `422`.
 
 ---
 
 ### E. Produksi/QC, Payroll & Kas (`T07`, `T09`, `T10` — Koordinasi Arif & Khairunnisa)
 | Method | Endpoint | Role | Keterangan |
 | :---: | :--- | :--- | :--- |
-| `GET` / `POST` | `/production-qc` | `produksi`, `qc`, `inventory`, `owner_manager` | Daftar & input hasil produksi (`POST` oleh `produksi`/`owner_manager`, status awal `pending`). |
-| `PATCH` | `/production-qc/:id/inspect` | `qc`, `owner_manager` | Input hasil inspeksi QC (`passed_qty`, `rework_qty`, `rejected_qty`). Jika `passed_qty > 0` dan `stock_added_at IS NULL`, otomatis menambah `products.current_stock` + catat `stock_movements ('qc_in')`. |
-| `GET` / `POST` / `PATCH` | `/employees` | `owner_manager` | Master karyawan harian, borongan, dan Prodo (`T09`). |
-| `GET` / `POST` | `/attendances` | `owner_manager` | Input/rekap absensi harian (`M`, `L`, `T` menit, `P` premi). |
-| `GET` / `POST` | `/payrolls` | `owner_manager` | Buat periode gaji 2 mingguan & hitung otomatis slip harian + borongan (menggunakan rumus `Sheet 2` + parameter `craft_bonus_rate` & `prodo_pool_total`). |
-| `GET` | `/payrolls/:id` | `owner_manager` | Detail seluruh slip gaji dalam periode tersebut. |
-| `PATCH` | `/payrolls/:id/finalize` | `owner_manager` | Kunci periode gaji (`paid`) + opsional catat pengeluaran agregat ke `cash_transactions ('gaji_payroll')`. |
-| `GET` / `POST` | `/cash-transactions` | `owner_manager` | Buku kas bulanan (pemasukan/pengeluaran) & filter `?month=YYYY-MM&direction=&category=`. |
-| `GET` | `/cash-transactions/summary` | `owner_manager` | Ringkasan pemasukan, pengeluaran, dan saldo bulanan (dari `v_monthly_cash_summary`). |
+| `GET` | `/production-qc` | `produksi`, `qc`, `inventory`, `owner_manager` | Daftar batch berpaginasi. Filter `?queue=pending` untuk unit menunggu QC dan `?queue=rework` untuk unit dalam perbaikan. |
+| `POST` | `/production-qc` | `produksi`, `owner_manager` | Buat batch dari `product_id`, `employee_id`, `production_date`, dan `produced_qty`. Produk dan perajin borongan harus aktif. Server menetapkan kode batch dan status awal `pending`. |
+| `GET` | `/production-qc/artisans` | `produksi`, `owner_manager` | Daftar perajin borongan aktif untuk pemilih batch. Respons berisi ID, kode, dan nama perajin. |
+| `GET` | `/production-qc/inspections` | `qc`, `owner_manager` | Riwayat inspeksi berpaginasi. Filter opsional `?batch_id=<uuid>`. |
+| `PATCH` | `/production-qc/:id/inspect` | `qc`, `owner_manager` | Catat satu inspeksi dari unit yang sedang menunggu QC. Hanya unit lolos pada inspeksi ini yang menambah stok. |
+| `POST` | `/production-qc/:id/rework-complete` | `produksi`, `owner_manager` | Kembalikan unit yang selesai diperbaiki ke antrean QC pada batch yang sama. |
+| `GET` | `/employees` | `owner_manager` | Daftar karyawan aktif dari master. Gunakan `employment_type=harian` untuk pemilih absensi. |
+| `POST` / `PATCH` | `/employees` | `owner_manager` | Rencana T09 untuk mengelola master karyawan. |
+| `GET` | `/attendances?date=YYYY-MM-DD` | `owner_manager` | Daftar absensi karyawan harian dan status kunci tanggal. |
+| `POST` | `/attendances` | `owner_manager` | Simpan satu catatan per karyawan harian aktif per tanggal. Kirim kredit hari, jam lembur, menit telat, dan penanda premi. Permintaan identik mengembalikan catatan yang sama. |
+| `PATCH` | `/attendances/:id` | `owner_manager` | Koreksi nilai absensi menggunakan `revision` terbaru. Koreksi dan pencatatan baru ditolak pada periode yang sudah dibayar. |
+| `GET` | `/payrolls` | `owner_manager` | Daftar periode payroll yang tersimpan. |
+| `POST` | `/payrolls` | `owner_manager` | Simpan draf untuk 14 hari yang sudah berakhir dari `start_date` sampai `end_date`. Kirim `request_id`. Gaji dasar harian menggunakan kredit hari × tarif harian. Borongan memakai jumlah lolos per inspeksi dan tarif produk saat draf dihitung. Sumber dan tarif disimpan pada slip. Draf ditahan jika ada komponen yang belum punya aturan atau tarif belum diisi. |
+| `GET` | `/payrolls/:id` | `owner_manager` | Slip gaji bersih, total periode, dan bukti kas jika pembayaran sudah dicatat. |
+| `PATCH` | `/payrolls/:id/recalculate` | `owner_manager` | Segarkan slip dari sumber untuk draf yang dihasilkan sistem. |
+| `PATCH` | `/payrolls/:id/finalize` | `owner_manager` | Setelah periode berakhir dan gaji dibayarkan, konfirmasi `expected_net_total` dari rekap. Dalam satu transaksi, status menjadi `paid` dan satu pengeluaran agregat `gaji_payroll` dicatat dengan tanggal hari ini di Jakarta. Perubahan sumber pada slip hasil generator harus direkap ulang sebelum pencatatan kas. Pengiriman ulang dengan nominal yang sama mengembalikan bukti kas yang sama. |
+| `GET` | `/cash-transactions/months` | `owner_manager` | Daftar bulan dari bulan berjalan di Jakarta sampai bulan transaksi pertama. |
+| `GET` | `/cash-transactions?month=YYYY-MM` | `owner_manager` | Saldo awal, jumlah pemasukan dan pengeluaran, saldo akhir, serta transaksi dengan saldo berjalan. Cicilan tampil sebagai kategori `pelunasan_piutang`. |
+| `POST` | `/cash-transactions` | `owner_manager` | Catat transaksi manual dengan `request_id`, `transaction_date`, `direction`, `category`, `description`, dan `amount`. Pengiriman ulang data yang sama mengembalikan entri yang sama. |
+| `DELETE` | `/cash-transactions/:id` | `owner_manager` | Hapus transaksi manual. Transaksi otomatis dari nota, piutang, dan payroll dilindungi. |
+| `GET` | `/cash-transactions/summary` | `owner_manager` | Rencana T10 untuk ringkasan lintas bulan dari `v_monthly_cash_summary`. |
+
+#### Kontrak batch dan inspeksi T07
+
+- Respons batch memuat ID, kode, dan nama produk, identitas perajin, serta `produced_qty`, `pending_qc_qty`, `passed_qty`, `rework_qty`, dan `rejected_qty`. Keempat jumlah hasil dan antrean selalu berjumlah `produced_qty`. Daftar inspeksi juga memuat kode batch, nama produk, perajin, dan pemeriksa.
+- `PATCH /production-qc/:id/inspect` menerima `request_id` (UUID), `operation_date`, `passed_qty`, `rework_qty`, `rejected_qty`, dan `notes` opsional. Jumlah pada payload berlaku untuk pemeriksaan ini. Total harus positif dan paling banyak sebesar `pending_qc_qty`. Inspeksi boleh memproses sebagian antrean.
+- `POST /production-qc/:id/rework-complete` menerima `request_id`, `operation_date`, `repaired_qty`, dan `notes` opsional. Jumlah harus positif dan paling banyak sebesar `rework_qty`. Aksi ini memindahkan unit dari perbaikan ke antrean QC tanpa membuat mutasi stok.
+- Kedua aksi mengembalikan `200` dengan `data.batch` (saldo batch setelah aksi) dan `data.event` (catatan aksi). Jika ID dan isi permintaan yang sama dikirim ulang untuk aksi yang sama pada batch tersebut, API mengembalikan hasil awal. Isi atau aksi berbeda dengan ID yang sama mengembalikan `409 REQUEST_CONFLICT`. Pengguna tetap harus berwenang pada setiap request.
+- Referensi `stock_movements` memakai `reference_type = 'production_qc'` dan `reference_id = event.id`. Hanya inspeksi dengan `passed_qty > 0` yang mencatat `qc_in`. Pemeriksaan, perubahan saldo batch, dan mutasi stok disimpan dalam satu transaksi.
+- Skenario uji dengan saldo awal **7** dan batch **10**: inspeksi **8 lolos + 2 perbaikan** menghasilkan saldo **15**. Produksi mengembalikan **2** unit ke antrean, saldo tetap **15**. Inspeksi kedua meloloskan **2**, saldo menjadi **17**. Ulangi masing-masing aksi dengan ID semula dan pastikan riwayat tetap berisi dua mutasi, **+8** dan **+2**.
 
 ---
 
