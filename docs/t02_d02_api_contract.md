@@ -176,11 +176,16 @@ Respons `201` mengembalikan bukti pembayaran beserta `cash_transaction_id`. Peng
 | `GET` | `/production-qc/inspections` | `qc`, `owner_manager` | Riwayat inspeksi berpaginasi. Filter opsional `?batch_id=<uuid>`. |
 | `PATCH` | `/production-qc/:id/inspect` | `qc`, `owner_manager` | Catat satu inspeksi dari unit yang sedang menunggu QC. Hanya unit lolos pada inspeksi ini yang menambah stok. |
 | `POST` | `/production-qc/:id/rework-complete` | `produksi`, `owner_manager` | Kembalikan unit yang selesai diperbaiki ke antrean QC pada batch yang sama. |
-| `GET` / `POST` / `PATCH` | `/employees` | `owner_manager` | Master karyawan harian, borongan, dan Prodo (`T09`). |
-| `GET` / `POST` | `/attendances` | `owner_manager` | Input/rekap absensi harian (`M`, `L`, `T` menit, `P` premi). |
-| `GET` / `POST` | `/payrolls` | `owner_manager` | Buat periode gaji 2 mingguan & hitung otomatis slip harian + borongan (menggunakan rumus `Sheet 2` + parameter `craft_bonus_rate` & `prodo_pool_total`). |
-| `GET` | `/payrolls/:id` | `owner_manager` | Detail seluruh slip gaji dalam periode tersebut. |
-| `PATCH` | `/payrolls/:id/finalize` | `owner_manager` | Kunci periode gaji (`paid`) + opsional catat pengeluaran agregat ke `cash_transactions ('gaji_payroll')`. |
+| `GET` | `/employees` | `owner_manager` | Daftar karyawan aktif dari master. Gunakan `employment_type=harian` untuk pemilih absensi. |
+| `POST` / `PATCH` | `/employees` | `owner_manager` | Rencana T09 untuk mengelola master karyawan. |
+| `GET` | `/attendances?date=YYYY-MM-DD` | `owner_manager` | Daftar absensi karyawan harian dan status kunci tanggal. |
+| `POST` | `/attendances` | `owner_manager` | Simpan satu catatan per karyawan harian aktif per tanggal. Kirim kredit hari, jam lembur, menit telat, dan penanda premi. Permintaan identik mengembalikan catatan yang sama. |
+| `PATCH` | `/attendances/:id` | `owner_manager` | Koreksi nilai absensi menggunakan `revision` terbaru. Koreksi dan pencatatan baru ditolak pada periode yang sudah dibayar. |
+| `GET` | `/payrolls` | `owner_manager` | Daftar periode payroll yang tersimpan. |
+| `POST` | `/payrolls` | `owner_manager` | Simpan draf untuk 14 hari yang sudah berakhir dari `start_date` sampai `end_date`. Kirim `request_id`. Gaji dasar harian menggunakan kredit hari × tarif harian. Borongan memakai jumlah lolos per inspeksi dan tarif produk saat draf dihitung. Sumber dan tarif disimpan pada slip. Draf ditahan jika ada komponen yang belum punya aturan atau tarif belum diisi. |
+| `GET` | `/payrolls/:id` | `owner_manager` | Slip gaji bersih, total periode, dan bukti kas jika pembayaran sudah dicatat. |
+| `PATCH` | `/payrolls/:id/recalculate` | `owner_manager` | Segarkan slip dari sumber untuk draf yang dihasilkan sistem. |
+| `PATCH` | `/payrolls/:id/finalize` | `owner_manager` | Setelah periode berakhir dan gaji dibayarkan, konfirmasi `expected_net_total` dari rekap. Dalam satu transaksi, status menjadi `paid` dan satu pengeluaran agregat `gaji_payroll` dicatat dengan tanggal hari ini di Jakarta. Perubahan sumber pada slip hasil generator harus direkap ulang sebelum pencatatan kas. Pengiriman ulang dengan nominal yang sama mengembalikan bukti kas yang sama. |
 | `GET` | `/cash-transactions/months` | `owner_manager` | Daftar bulan dari bulan berjalan di Jakarta sampai bulan transaksi pertama. |
 | `GET` | `/cash-transactions?month=YYYY-MM` | `owner_manager` | Saldo awal, jumlah pemasukan dan pengeluaran, saldo akhir, serta transaksi dengan saldo berjalan. Cicilan tampil sebagai kategori `pelunasan_piutang`. |
 | `POST` | `/cash-transactions` | `owner_manager` | Catat transaksi manual dengan `request_id`, `transaction_date`, `direction`, `category`, `description`, dan `amount`. Pengiriman ulang data yang sama mengembalikan entri yang sama. |

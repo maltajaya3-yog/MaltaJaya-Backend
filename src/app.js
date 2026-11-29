@@ -12,6 +12,8 @@ import { customerRoutes, invoiceRoutes } from './modules/invoices/invoices.route
 import productionQcRoutes from './modules/productionQc/productionQc.routes.js';
 import { receivableRoutes } from './modules/receivables/receivables.routes.js';
 import cashRoutes from './modules/cash/cash.routes.js';
+import payrollRoutes from './modules/payroll/payroll.routes.js';
+import { attendanceRoutes, employeeLookupRoutes } from './modules/attendances/attendance.routes.js';
 import userRoutes from './modules/users/users.routes.js';
 import { ok } from './utils/http.js';
 
@@ -58,6 +60,9 @@ api.use('/invoices', requireAuth, invoiceRoutes);
 api.use('/production-qc', requireAuth, productionQcRoutes);
 api.use('/receivables', requireAuth, receivableRoutes);
 api.use('/cash-transactions', requireAuth, cashRoutes);
+api.use('/payrolls', requireAuth, payrollRoutes);
+api.use('/attendances', requireAuth, attendanceRoutes);
+api.use('/employees', requireAuth, employeeLookupRoutes);
 
 app.use('/api/v1', api);
 app.use(notFound);

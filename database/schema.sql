@@ -313,6 +313,7 @@ CREATE TABLE IF NOT EXISTS daily_attendances (
     notes                TEXT,
     recorded_by          UUID NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
     created_at           TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    revision             INTEGER NOT NULL DEFAULT 1 CHECK (revision > 0),
     UNIQUE (employee_id, attendance_date)
 );
 
@@ -356,6 +357,7 @@ CREATE TABLE IF NOT EXISTS payroll_items (
     other_deduction        BIGINT NOT NULL DEFAULT 0 CHECK (other_deduction >= 0),
     net_pay                BIGINT NOT NULL DEFAULT 0,
     notes                  TEXT,
+    source_details         JSONB,
     created_at             TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     UNIQUE (payroll_period_id, employee_id)
 );

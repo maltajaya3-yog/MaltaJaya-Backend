@@ -66,8 +66,8 @@ erDiagram
 | :--- | :--- | :--- |
 | `production_qc_records` | Ringkasan satu batch produksi. | `passed_qty` dan `rejected_qty` bersifat kumulatif. `rework_qty` adalah jumlah yang sedang diperbaiki. |
 | `production_qc_events` | Riwayat inspeksi dan pengembalian dari perbaikan per batch. | Satu baris per aksi, satu mutasi `qc_in` untuk setiap inspeksi yang meloloskan unit. |
-| `daily_attendances` | Absensi karyawan harian (M, L, T, P dari `Sheet 2`). | Mencatat `work_day_credit` (`NUMERIC` agar mendukung `1.5`), `overtime_hours`, `late_minutes`, dan `craft_bonus_eligible`. |
-| `payroll_periods` & `payroll_items` | Rekap gaji 2 mingguan (harian + borongan + alokasi Prodo). | Parameter `craft_bonus_rate` (default Rp10.000) dan `prodo_pool_total` dapat diubah per periode sesuai rencana mitigasi risiko Project Plan. |
+| `daily_attendances` | Absensi karyawan harian (M, L, T, P dari `Sheet 2`). | Mencatat `work_day_credit` (`NUMERIC` agar mendukung `1.5`), `overtime_hours`, `late_minutes`, dan `craft_bonus_eligible`. Kolom `revision` mendeteksi koreksi berdasarkan salinan absensi yang sudah berubah. |
+| `payroll_periods` & `payroll_items` | Rekap gaji 2 mingguan (harian + borongan + alokasi Prodo). | Parameter `craft_bonus_rate` (default Rp10.000) dan `prodo_pool_total` dapat diubah per periode sesuai rencana mitigasi risiko Project Plan. Draf hasil generator menyimpan tarif dan ID sumber pada `payroll_items.source_details`. Slip historis boleh tidak memiliki sumber tersimpan. |
 | `cash_transactions` | Pencatatan pemasukan (`in`) & pengeluaran (`out`) kas bulanan. | Mendukung kategori kas nyata dari Gambar 1 (`tambah_modal`, `gaji_payroll`, `kasbon_karyawan`, `cicilan_kasbon`, `operasional`, `paket_cod`, dll.). |
 
 ### Domain 5 — Modul AI Pendukung (`T13`, `T14` — Naufal, Robbi, Dwi)

@@ -64,6 +64,7 @@ components:
                 - INSUFFICIENT_STOCK
                 - QC_QTY_EXCEEDS_AVAILABLE
                 - PAYMENT_EXCEEDS_OUTSTANDING
+                - PAYROLL_INPUT_INCOMPLETE
                 - INVALID_STATUS_TRANSITION
                 - AI_SERVICE_UNAVAILABLE
                 - AI_QUOTA_EXCEEDED
@@ -1146,14 +1147,18 @@ paths:
     get:
       tags: [Payroll & Cash]
       security: [{ BearerAuth: [] }]
-      summary: Daftar master karyawan harian/borongan/prodo (owner_manager)
+      summary: Daftar karyawan aktif dari master (owner_manager)
+      parameters:
+        - name: employment_type
+          in: query
+          schema: { type: string, enum: [harian, borongan, prodo] }
       responses:
         "200":
           description: Daftar karyawan
     post:
       tags: [Payroll & Cash]
       security: [{ BearerAuth: [] }]
-      summary: Tambah karyawan baru (owner_manager)
+      summary: Rencana T09 untuk penambahan karyawan baru (owner_manager)
       responses:
         "201":
           description: Karyawan dibuat
@@ -1162,17 +1167,87 @@ paths:
     get:
       tags: [Payroll & Cash]
       security: [{ BearerAuth: [] }]
-      summary: Daftar absensi harian M/L/T/P (owner_manager)
+      summary: Daftar absensi pada satu tanggal beserta status kunci payroll
+      parameters:
+        - name: date
+          in: query
+          required: true
+          schema: { type: string, format: date }
       responses:
         "200":
-          description: Daftar absensi
+          description: Rekap absensi harian
+        "400":
+          description: Tanggal tidak valid
+        "403":
+          description: Peran tidak berwenang membaca absensi
     post:
       tags: [Payroll & Cash]
       security: [{ BearerAuth: [] }]
-      summary: Input absensi harian (owner_manager)
+      summary: Catat absensi karyawan harian aktif
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [employee_id, attendance_date, work_day_credit, overtime_hours, late_minutes, craft_bonus_eligible]
+              properties:
+                employee_id: { type: string, format: uuid }
+                attendance_date: { type: string, format: date }
+                work_day_credit: { type: number, minimum: 0, maximum: 99.99 }
+                overtime_hours: { type: number, minimum: 0, maximum: 999.99 }
+                late_minutes: { type: integer, minimum: 0, maximum: 2147483647 }
+                craft_bonus_eligible: { type: boolean }
+                notes: { type: string, nullable: true, maxLength: 255 }
       responses:
+        "200":
+          description: Permintaan identik mengembalikan absensi yang sudah tersimpan
         "201":
           description: Absensi dicatat
+        "400":
+          description: Isi absensi atau tanggal tidak valid
+        "403":
+          description: Peran tidak berwenang mencatat absensi
+        "404":
+          description: Karyawan harian aktif tidak ditemukan
+        "409":
+          description: Absensi sudah ada atau payroll sudah dibayar
+
+  /attendances/{id}:
+    patch:
+      tags: [Payroll & Cash]
+      security: [{ BearerAuth: [] }]
+      summary: Koreksi nilai absensi yang belum terkunci
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [revision, work_day_credit, overtime_hours, late_minutes, craft_bonus_eligible]
+              properties:
+                revision: { type: integer, minimum: 1 }
+                work_day_credit: { type: number, minimum: 0, maximum: 99.99 }
+                overtime_hours: { type: number, minimum: 0, maximum: 999.99 }
+                late_minutes: { type: integer, minimum: 0, maximum: 2147483647 }
+                craft_bonus_eligible: { type: boolean }
+                notes: { type: string, nullable: true, maxLength: 255 }
+      responses:
+        "200":
+          description: Catatan absensi dengan revisi yang berlaku
+        "400":
+          description: Isi absensi tidak valid
+        "403":
+          description: Peran tidak berwenang mengoreksi absensi
+        "404":
+          description: Catatan absensi tidak ditemukan
+        "409":
+          description: Revisi sudah berubah atau payroll sudah dibayar
 
   /payrolls:
     get:
@@ -1185,10 +1260,104 @@ paths:
     post:
       tags: [Payroll & Cash]
       security: [{ BearerAuth: [] }]
-      summary: Generate periode payroll harian & borongan (owner_manager)
+      summary: Buat draf payroll dari absensi dan inspeksi QC (owner_manager)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [request_id, start_date, end_date]
+              properties:
+                request_id: { type: string, format: uuid }
+                start_date: { type: string, format: date }
+                end_date: { type: string, format: date }
       responses:
+        "200":
+          description: Draf untuk permintaan yang sama sudah tercatat
         "201":
-          description: Periode payroll dibuat
+          description: Draf dan slip payroll tersimpan
+        "400":
+          description: Data atau rentang 14 hari tidak valid
+        "403":
+          description: Peran tidak berwenang membuat payroll
+        "409":
+          description: Periode belum berakhir, tumpang tindih, atau request_id sudah dipakai
+        "422":
+          description: Sumber absensi atau QC belum dapat dihitung
+
+  /payrolls/{id}:
+    get:
+      tags: [Payroll & Cash]
+      security: [{ BearerAuth: [] }]
+      summary: Lihat slip, total gaji, dan bukti pengeluaran kas satu periode
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Detail rekap payroll tersimpan
+        "403":
+          description: Peran tidak berwenang melihat payroll
+        "404":
+          description: Periode payroll tidak ditemukan
+
+  /payrolls/{id}/recalculate:
+    patch:
+      tags: [Payroll & Cash]
+      security: [{ BearerAuth: [] }]
+      summary: Hitung ulang slip dalam draf yang dihasilkan sistem
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Draf diperbarui
+        "403":
+          description: Peran tidak berwenang mengubah payroll
+        "404":
+          description: Periode payroll tidak ditemukan
+        "409":
+          description: Periode tidak dapat dihitung ulang
+        "422":
+          description: Sumber absensi atau QC belum dapat dihitung
+
+  /payrolls/{id}/finalize:
+    patch:
+      tags: [Payroll & Cash]
+      security: [{ BearerAuth: [] }]
+      summary: Catat pembayaran periode dan satu pengeluaran kas
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [expected_net_total]
+              properties:
+                expected_net_total: { type: integer, format: int64, minimum: 1, maximum: 9007199254740991 }
+      responses:
+        "200":
+          description: Status dibayar dan bukti pengeluaran kas yang tercatat untuk periode tersebut
+        "400":
+          description: Nominal konfirmasi tidak valid
+        "403":
+          description: Peran tidak berwenang mencatat payroll
+        "404":
+          description: Periode payroll tidak ditemukan
+        "409":
+          description: Periode belum dapat dibayar atau data berubah dari draf
+        "422":
+          description: Sumber absensi atau QC perlu diperiksa sebelum pembayaran
 
   /cash-transactions/months:
     get:
