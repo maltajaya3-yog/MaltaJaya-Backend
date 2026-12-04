@@ -13,7 +13,9 @@ import productionQcRoutes from './modules/productionQc/productionQc.routes.js';
 import { receivableRoutes } from './modules/receivables/receivables.routes.js';
 import cashRoutes from './modules/cash/cash.routes.js';
 import payrollRoutes from './modules/payroll/payroll.routes.js';
-import { attendanceRoutes, employeeLookupRoutes } from './modules/attendances/attendance.routes.js';
+import { attendanceRoutes } from './modules/attendances/attendance.routes.js';
+import employeeRoutes from './modules/employees/employees.routes.js';
+import productionRequirementRoutes from './modules/productionRequirements/productionRequirements.routes.js';
 import userRoutes from './modules/users/users.routes.js';
 import { ok } from './utils/http.js';
 
@@ -58,11 +60,12 @@ api.use('/users', requireAuth, userRoutes);
 api.use('/customers', requireAuth, customerRoutes);
 api.use('/invoices', requireAuth, invoiceRoutes);
 api.use('/production-qc', requireAuth, productionQcRoutes);
+api.use('/production-requirements', requireAuth, productionRequirementRoutes);
 api.use('/receivables', requireAuth, receivableRoutes);
 api.use('/cash-transactions', requireAuth, cashRoutes);
 api.use('/payrolls', requireAuth, payrollRoutes);
 api.use('/attendances', requireAuth, attendanceRoutes);
-api.use('/employees', requireAuth, employeeLookupRoutes);
+api.use('/employees', requireAuth, employeeRoutes);
 
 app.use('/api/v1', api);
 app.use(notFound);

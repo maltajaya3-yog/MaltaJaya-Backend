@@ -94,6 +94,13 @@ Password di file itu dipakai lagi saat seed ulang. Buat ulang akun dengan `npm r
 | `PATCH` | `/api/v1/users/:id` | Ubah nama/email/role/status; isi `password` untuk reset. Tidak bisa menonaktifkan / mengubah role akun sendiri |
 | `DELETE` | `/api/v1/users/:id` | Hapus permanen bila belum ada aktivitas; bila sudah (mis. pernah mencatat mutasi) akun dinonaktifkan (`mode: deactivated`). Tidak bisa menghapus akun sendiri; minimal 1 owner_manager aktif |
 | `GET` | `/api/v1/stock-movements` | Riwayat mutasi. Query `product_id`, `sku_code`, `movement_type` (dipisah koma), `date_from`, `date_to`, `page`, `limit` |
+| `GET` | `/api/v1/production-requirements` | Kebutuhan produksi (owner_manager, inventory, produksi). Query `status=aktif\|menunggu\|diproses\|selesai\|dibatalkan`, `page`, `limit`. Status dihitung dari batch tertaut: `selesai` bila jumlah lolos QC ≥ jumlah kebutuhan |
+| `POST` | `/api/v1/production-requirements` | Ajukan kebutuhan (owner_manager, inventory): `{ product_id, requested_qty, source: manual\|nota, reference_note }` atau `{ items: [...] }` untuk beberapa barang sekaligus |
+| `PATCH` | `/api/v1/production-requirements/:id/cancel` | `{ reason }`. Hanya bila belum ada batch yang dikerjakan |
+| `POST` | `/api/v1/production-qc` | Catat batch; `requirement_id` opsional menautkan batch ke kebutuhan (produk harus sama, kebutuhan belum batal/terpenuhi) |
+| `GET` | `/api/v1/employees` | Master karyawan (owner_manager). Query `employment_type`, `status=active\|inactive\|all` (default `active`), `search` |
+| `POST` | `/api/v1/employees` | `{ employee_code, full_name, employment_type: harian\|borongan\|prodo, alias_name, team_group, daily_rate, hourly_rate }`. Kode duplikat → `409 DUPLICATE_CODE` |
+| `PATCH` | `/api/v1/employees/:id` | Ubah data atau `is_active`. Jenis pekerja tidak bisa diubah bila sudah ada riwayat absensi/produksi/payroll → `409 EMPLOYEE_IN_USE` |
 
 Foto disajikan di `GET /uploads/products/<uuid>.webp`. Folder `uploads/` disimpan di disk lokal; di hosting tanpa
 disk permanen (mis. Render free tier) foto perlu dipindah ke object storage.

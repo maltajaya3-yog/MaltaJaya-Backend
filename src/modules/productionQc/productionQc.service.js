@@ -2,12 +2,14 @@ import { createHash, randomUUID } from 'node:crypto';
 import { query, withTransaction } from '../../db.js';
 import { ApiError } from '../../utils/http.js';
 import { applyMovement, lockProduct } from '../stock/stock.service.js';
+import { lockOpenRequirement } from '../productionRequirements/productionRequirements.service.js';
 
-const BATCH_COLUMNS = `b.id, b.batch_code, b.product_id, b.employee_id, b.production_date::text AS production_date,
+const BATCH_COLUMNS = `b.id, b.batch_code, b.product_id, b.employee_id, b.requirement_id, b.production_date::text AS production_date,
   b.produced_qty, b.passed_qty, b.rework_qty, b.rejected_qty`;
 const BATCH_DETAILS = `p.sku_code AS product_sku, p.name AS product_name, p.size_label AS product_size,
-  w.full_name AS employee_name`;
-const BATCH_JOINS = `JOIN products p ON p.id = b.product_id LEFT JOIN employees w ON w.id = b.employee_id`;
+  w.full_name AS employee_name, rq.requirement_code`;
+const BATCH_JOINS = `JOIN products p ON p.id = b.product_id LEFT JOIN employees w ON w.id = b.employee_id
+  LEFT JOIN production_requirements rq ON rq.id = b.requirement_id`;
 const EVENT_COLUMNS = `e.id, e.batch_id, e.request_id, e.event_type, e.actor_id, e.operation_date::text AS operation_date,
   e.passed_qty, e.rework_qty, e.rejected_qty, e.repaired_qty, e.notes, e.created_at`;
 
@@ -57,7 +59,7 @@ export async function listArtisans({ page, limit }) {
 }
 
 export async function createBatch(input, userId) {
-  const { product_id, employee_id, production_date, produced_qty } = input;
+  const { product_id, employee_id, production_date, produced_qty, requirement_id = null } = input;
   return withTransaction(async (client) => {
     const product = await lockProduct(client, product_id);
     const { rows: [employee] } = await client.query(
@@ -67,17 +69,18 @@ export async function createBatch(input, userId) {
     if (!employee) {
       throw new ApiError(404, 'NOT_FOUND', 'Perajin borongan aktif tidak ditemukan.');
     }
+    const requirement = requirement_id ? await lockOpenRequirement(client, requirement_id, product_id) : null;
 
     const id = randomUUID();
     const batchCode = 'PRD-' + id.replaceAll('-', '').toUpperCase();
     const { rows: [batch] } = await client.query(
-      `INSERT INTO production_qc_records AS b (id, batch_code, product_id, employee_id, production_date, produced_qty, recorded_by)
-       VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING ${BATCH_COLUMNS}`,
-      [id, batchCode, product_id, employee_id, production_date, produced_qty, userId],
+      `INSERT INTO production_qc_records AS b (id, batch_code, product_id, employee_id, requirement_id, production_date, produced_qty, recorded_by)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING ${BATCH_COLUMNS}`,
+      [id, batchCode, product_id, employee_id, requirement_id, production_date, produced_qty, userId],
     );
     return toBatch({
       ...batch, product_sku: product.sku_code, product_name: product.name, product_size: product.size_label,
-      employee_name: employee.full_name,
+      employee_name: employee.full_name, requirement_code: requirement?.requirement_code ?? null,
     });
   });
 }

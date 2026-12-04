@@ -4,14 +4,13 @@ import { requireRole } from '../../middleware/auth.js';
 import { ROLES } from '../../roles.js';
 import { asyncHandler, ok } from '../../utils/http.js';
 import { requireUuid, validate } from '../../utils/validate.js';
-import { correctAttendance, createAttendance, listActiveEmployees, listAttendance } from './attendance.service.js';
+import { correctAttendance, createAttendance, listAttendance } from './attendance.service.js';
 
 const date = Joi.string().pattern(/^(?!0000)\d{4}-\d{2}-\d{2}$/).custom((value, helpers) => {
   const parsed = new Date(value + 'T00:00:00Z');
   return Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value
     ? value : helpers.error('date.format');
 }).required().label('Tanggal absensi');
-const employeesSchema = Joi.object({ employment_type: Joi.string().valid('harian', 'borongan', 'prodo') });
 const attendanceQuery = Joi.object({ date });
 const attendanceFields = {
   work_day_credit: Joi.number().strict().precision(2).min(0).max(99.99).required().label('Kredit hari'),
@@ -30,12 +29,6 @@ const correctionSchema = Joi.object({
   revision: Joi.number().integer().min(1).required(),
 });
 const manager = requireRole(ROLES.OWNER_MANAGER);
-
-export const employeeLookupRoutes = Router();
-employeeLookupRoutes.get('/', manager, asyncHandler(async (req, res) => {
-  const { employment_type } = validate(employeesSchema, req.query);
-  return ok(res, await listActiveEmployees(employment_type));
-}));
 
 export const attendanceRoutes = Router();
 attendanceRoutes.use(manager);

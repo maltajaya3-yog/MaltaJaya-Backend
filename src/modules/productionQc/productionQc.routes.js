@@ -42,6 +42,7 @@ const batchCreateSchema = Joi.object({
   employee_id: uuid.required(),
   production_date: date.required(),
   produced_qty: quantity.min(1).required(),
+  requirement_id: uuid.allow(null),
 });
 const inspectionSchema = Joi.object({
   ...actionFields,

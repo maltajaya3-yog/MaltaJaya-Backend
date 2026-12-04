@@ -243,6 +243,29 @@ CREATE INDEX IF NOT EXISTS idx_receivable_entries_invoice
 -- DOMAIN 4: PRODUKSI/QC, ABSENSI, PAYROLL & KAS BULANAN (T07, T09, T10 - Arif)
 -- =============================================================================
 
+-- 8b. Kebutuhan produksi (diajukan Inventory: manual atau dari kekurangan stok saat membuat nota)
+CREATE SEQUENCE IF NOT EXISTS production_requirement_number_seq;
+
+CREATE TABLE IF NOT EXISTS production_requirements (
+    id               UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    requirement_code VARCHAR(40) NOT NULL UNIQUE,
+    request_date     DATE NOT NULL DEFAULT CURRENT_DATE,
+    product_id       UUID NOT NULL REFERENCES products(id) ON DELETE RESTRICT,
+    requested_qty    INTEGER NOT NULL CHECK (requested_qty > 0),
+    source           VARCHAR(20) NOT NULL DEFAULT 'manual' CHECK (source IN ('manual', 'nota')),
+    reference_note   VARCHAR(200),
+    created_by       UUID NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+    cancelled_at     TIMESTAMPTZ,
+    cancelled_by     UUID REFERENCES users(id) ON DELETE RESTRICT,
+    cancel_reason    VARCHAR(200),
+    created_at       TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at       TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    CHECK ((cancelled_at IS NULL) = (cancelled_by IS NULL))
+);
+
+CREATE INDEX IF NOT EXISTS idx_production_requirements_date
+    ON production_requirements (request_date DESC, created_at DESC);
+
 -- 9. Pencatatan Produksi & Pemeriksaan QC (Hanya passed_qty menambah stok jadi)
 CREATE TABLE IF NOT EXISTS production_qc_records (
     id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -250,6 +273,7 @@ CREATE TABLE IF NOT EXISTS production_qc_records (
     production_date DATE NOT NULL DEFAULT CURRENT_DATE,
     product_id      UUID NOT NULL REFERENCES products(id) ON DELETE RESTRICT,
     employee_id     UUID REFERENCES employees(id) ON DELETE SET NULL,
+    requirement_id  UUID REFERENCES production_requirements(id) ON DELETE SET NULL,
     produced_qty    INTEGER NOT NULL CHECK (produced_qty > 0),
     qc_status       VARCHAR(20) NOT NULL DEFAULT 'pending'
                     CHECK (qc_status IN ('pending', 'passed', 'rework', 'rejected')),
@@ -271,6 +295,9 @@ CREATE INDEX IF NOT EXISTS idx_production_qc_date_status
 
 CREATE INDEX IF NOT EXISTS idx_production_qc_employee
     ON production_qc_records (employee_id, production_date DESC);
+
+CREATE INDEX IF NOT EXISTS idx_production_qc_requirement
+    ON production_qc_records (requirement_id) WHERE requirement_id IS NOT NULL;
 
 -- Riwayat inspeksi dan pengembalian unit dari perbaikan (T07)
 CREATE TABLE IF NOT EXISTS production_qc_events (
@@ -501,6 +528,10 @@ GROUP BY
 DROP TRIGGER IF EXISTS trg_employees_updated_at ON employees;
 CREATE TRIGGER trg_employees_updated_at
     BEFORE UPDATE ON employees FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+
+DROP TRIGGER IF EXISTS trg_production_requirements_updated_at ON production_requirements;
+CREATE TRIGGER trg_production_requirements_updated_at
+    BEFORE UPDATE ON production_requirements FOR EACH ROW EXECUTE FUNCTION set_updated_at();
 
 DROP TRIGGER IF EXISTS trg_users_updated_at ON users;
 CREATE TRIGGER trg_users_updated_at
