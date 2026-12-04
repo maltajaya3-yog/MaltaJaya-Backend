@@ -1,4 +1,4 @@
-import { query, withTransaction } from '../../db.js';
+import { withTransaction } from '../../db.js';
 import { ApiError } from '../../utils/http.js';
 import { lockPayrollInputs } from '../payroll/payrollLock.js';
 
@@ -25,16 +25,6 @@ function sameAttendance(row, input) {
   return Number(row.work_day_credit) === input.work_day_credit && Number(row.overtime_hours) === input.overtime_hours
     && row.late_minutes === input.late_minutes && row.craft_bonus_eligible === input.craft_bonus_eligible
     && row.notes === input.notes;
-}
-
-export async function listActiveEmployees(employmentType) {
-  const { rows } = await query(
-    `SELECT id, employee_code, full_name, employment_type FROM employees
-      WHERE is_active AND ($1::text IS NULL OR employment_type = $1)
-      ORDER BY full_name, employee_code`,
-    [employmentType ?? null],
-  );
-  return rows;
 }
 
 export async function listAttendance(date) {
