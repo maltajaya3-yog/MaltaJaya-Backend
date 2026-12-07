@@ -10,6 +10,7 @@ import {
   inspectBatch,
   listArtisans,
   listBatches,
+  listBatchEvents,
   listInspections,
 } from './productionQc.service.js';
 
@@ -36,7 +37,12 @@ const actionFields = {
 };
 
 const batchListSchema = Joi.object({ ...pagination, queue: Joi.string().valid('pending', 'rework') });
-const inspectionListSchema = Joi.object({ ...pagination, batch_id: uuid });
+const inspectionListSchema = Joi.object({
+  ...pagination,
+  batch_id: uuid,
+  from: date.label('Tanggal awal'),
+  to: date.label('Tanggal akhir'),
+});
 const batchCreateSchema = Joi.object({
   product_id: uuid.required(),
   employee_id: uuid.required(),
@@ -71,9 +77,15 @@ router.get('/artisans', canRecordProduction, asyncHandler(async (req, res) => {
 
 router.get('/inspections', canInspect, asyncHandler(async (req, res) => {
   const filters = validate(inspectionListSchema, req.query);
-  const { items, total } = await listInspections(filters);
-  return ok(res, items, { meta: pageMeta(filters, total) });
+  if (filters.from && filters.to && filters.from > filters.to) {
+    throw new ApiError(400, 'VALIDATION_ERROR', 'Tanggal awal tidak boleh setelah tanggal akhir.', [{ field: 'from' }]);
+  }
+  const { items, total, totals } = await listInspections(filters);
+  return ok(res, items, { meta: { ...pageMeta(filters, total), totals } });
 }));
+
+router.get('/:id/events', canInspect, asyncHandler(async (req, res) =>
+  ok(res, await listBatchEvents(requireUuid(req.params.id, 'Batch produksi')))));
 
 router.patch('/:id/inspect', canInspect, asyncHandler(async (req, res) => {
   const id = requireUuid(req.params.id, 'Batch produksi');

@@ -21,17 +21,27 @@ export async function getCashMonths() {
   return rows.map(({ month }) => month);
 }
 
-export async function getCashReport(month) {
+/**
+ * Laporan kas untuk rentang tanggal. `from`/`to` (YYYY-MM-DD) boleh kosong = tanpa batas.
+ * Saldo awal = semua transaksi sebelum `from`; saldo berjalan dihitung urut tanggal.
+ */
+export async function getCashReport({ from = null, to = null } = {}) {
   return withTransaction(async (client) => {
     await client.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');
     const { rows: [opening] } = await client.query(
       `SELECT COALESCE(SUM(CASE direction WHEN 'in' THEN amount ELSE -amount END), 0)::bigint AS balance
-         FROM cash_transactions WHERE transaction_date < $1::date`, [month + '-01'],
+         FROM cash_transactions WHERE $1::date IS NOT NULL AND transaction_date < $1::date`, [from],
     );
     const { rows } = await client.query(
-      `SELECT ${fields} FROM cash_transactions
-        WHERE transaction_date >= $1::date AND transaction_date < $1::date + INTERVAL '1 month'
-        ORDER BY transaction_date, created_at, id`, [month + '-01'],
+      `SELECT ${fields},
+              CASE reference_type
+                WHEN 'invoice' THEN reference_id
+                WHEN 'receivable' THEN (SELECT r.invoice_id FROM receivable_entries r WHERE r.id = cash_transactions.reference_id)
+              END AS source_invoice_id
+         FROM cash_transactions
+        WHERE ($1::date IS NULL OR transaction_date >= $1::date)
+          AND ($2::date IS NULL OR transaction_date <= $2::date)
+        ORDER BY transaction_date, created_at, id`, [from, to],
     );
     let totalIn = 0;
     let totalOut = 0;
@@ -41,7 +51,8 @@ export async function getCashReport(month) {
       return { ...entry, running_balance: opening.balance + totalIn - totalOut };
     });
     return {
-      month,
+      from,
+      to,
       opening_balance: opening.balance,
       total_in: totalIn,
       total_out: totalOut,
@@ -79,6 +90,21 @@ export async function deleteManualCash(id) {
     `DELETE FROM cash_transactions WHERE id = $1 AND NOT ${automatic}`, [id],
   );
   if (rowCount) return { id };
+  const { rowCount: existing } = await query('SELECT id FROM cash_transactions WHERE id = $1', [id]);
+  if (existing) throw new ApiError(409, 'INVALID_STATUS_TRANSITION', 'Transaksi otomatis hanya dapat dikoreksi dari modul asalnya.');
+  throw new ApiError(404, 'NOT_FOUND', 'Transaksi kas tidak ditemukan.');
+}
+
+export async function updateManualCash(id, input) {
+  const { transaction_date, direction, category, description, amount } = input;
+  const { rows: [updated] } = await query(
+    `UPDATE cash_transactions
+        SET transaction_date = $2, direction = $3, category = $4, description = $5, amount = $6
+      WHERE id = $1 AND NOT ${automatic}
+      RETURNING ${fields}`,
+    [id, transaction_date, direction, category, description, amount],
+  );
+  if (updated) return updated;
   const { rowCount: existing } = await query('SELECT id FROM cash_transactions WHERE id = $1', [id]);
   if (existing) throw new ApiError(409, 'INVALID_STATUS_TRANSITION', 'Transaksi otomatis hanya dapat dikoreksi dari modul asalnya.');
   throw new ApiError(404, 'NOT_FOUND', 'Transaksi kas tidak ditemukan.');

@@ -4,7 +4,7 @@ import { requireRole } from '../../middleware/auth.js';
 import { ROLES } from '../../roles.js';
 import { asyncHandler, ok } from '../../utils/http.js';
 import { requireUuid, validate } from '../../utils/validate.js';
-import { correctAttendance, createAttendance, listAttendance } from './attendance.service.js';
+import { correctAttendance, createAttendance, deleteAttendance, listAttendance } from './attendance.service.js';
 
 const date = Joi.string().pattern(/^(?!0000)\d{4}-\d{2}-\d{2}$/).custom((value, helpers) => {
   const parsed = new Date(value + 'T00:00:00Z');
@@ -46,3 +46,5 @@ attendanceRoutes.patch('/:id', asyncHandler(async (req, res) => {
   const input = validate(correctionSchema, req.body);
   return ok(res, await correctAttendance(id, { ...input, notes: input.notes || null }), { message: 'Absensi dikoreksi' });
 }));
+attendanceRoutes.delete('/:id', asyncHandler(async (req, res) =>
+  ok(res, await deleteAttendance(requireUuid(req.params.id, 'Absensi')), { message: 'Absensi dihapus' })));

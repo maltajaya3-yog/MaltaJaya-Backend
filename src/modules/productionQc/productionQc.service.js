@@ -35,17 +35,42 @@ export async function listBatches({ queue, page, limit }) {
   return { items: data.rows.map(toBatch), total: count.rows[0].total };
 }
 
-export async function listInspections({ batch_id, page, limit }) {
-  const where = "WHERE e.event_type = 'inspection' AND ($1::uuid IS NULL OR e.batch_id = $1)";
-  const [data, count] = await Promise.all([
-    query(`SELECT ${EVENT_COLUMNS}, b.batch_code, ${BATCH_DETAILS}, u.full_name AS inspector_name
+// Filter riwayat QC: batch tertentu dan/atau rentang tanggal pemeriksaan (from/to inklusif).
+const INSPECTION_WHERE = `WHERE e.event_type = 'inspection' AND ($1::uuid IS NULL OR e.batch_id = $1)
+  AND ($2::date IS NULL OR e.operation_date >= $2) AND ($3::date IS NULL OR e.operation_date <= $3)`;
+
+export async function listInspections({ batch_id, from, to, page, limit }) {
+  const filter = [batch_id ?? null, from ?? null, to ?? null];
+  const [data, summary] = await Promise.all([
+    query(`SELECT ${EVENT_COLUMNS}, b.batch_code, ${BATCH_DETAILS}, u.full_name AS inspector_name,
+                  b.production_date::text AS production_date, b.produced_qty,
+                  b.passed_qty AS batch_passed_qty, b.rework_qty AS batch_rework_qty, b.rejected_qty AS batch_rejected_qty
              FROM production_qc_events e JOIN production_qc_records b ON b.id = e.batch_id
-             ${BATCH_JOINS} JOIN users u ON u.id = e.actor_id ${where}
-           ORDER BY e.operation_date DESC, e.created_at DESC, e.id DESC LIMIT $2 OFFSET $3`,
-    [batch_id, limit, (page - 1) * limit]),
-    query(`SELECT COUNT(*) AS total FROM production_qc_events e ${where}`, [batch_id]),
+             ${BATCH_JOINS} JOIN users u ON u.id = e.actor_id ${INSPECTION_WHERE}
+           ORDER BY e.operation_date DESC, e.created_at DESC, e.id DESC LIMIT $4 OFFSET $5`,
+    [...filter, limit, (page - 1) * limit]),
+    query(`SELECT COUNT(*)::int AS total, COALESCE(SUM(e.passed_qty), 0)::int AS passed_qty,
+                  COALESCE(SUM(e.rework_qty), 0)::int AS rework_qty, COALESCE(SUM(e.rejected_qty), 0)::int AS rejected_qty
+             FROM production_qc_events e ${INSPECTION_WHERE}`, filter),
   ]);
-  return { items: data.rows, total: count.rows[0].total };
+  const { total, ...totals } = summary.rows[0];
+  return { items: data.rows, total, totals };
+}
+
+// Riwayat lengkap satu batch: setiap pemeriksaan QC dan setiap pengembalian unit dari perbaikan.
+export async function listBatchEvents(batchId) {
+  const { rows: [batch] } = await query(
+    `SELECT b.id, b.batch_code, b.production_date::text AS production_date, b.produced_qty,
+            b.passed_qty, b.rework_qty, b.rejected_qty, ${BATCH_DETAILS}
+       FROM production_qc_records b ${BATCH_JOINS} WHERE b.id = $1`, [batchId],
+  );
+  if (!batch) throw new ApiError(404, 'NOT_FOUND', 'Batch produksi tidak ditemukan.');
+  const { rows: events } = await query(
+    `SELECT ${EVENT_COLUMNS}, u.full_name AS actor_name
+       FROM production_qc_events e JOIN users u ON u.id = e.actor_id
+      WHERE e.batch_id = $1 ORDER BY e.created_at, e.id`, [batchId],
+  );
+  return { batch: toBatch(batch), events };
 }
 
 export async function listArtisans({ page, limit }) {

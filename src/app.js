@@ -17,6 +17,7 @@ import { attendanceRoutes } from './modules/attendances/attendance.routes.js';
 import employeeRoutes from './modules/employees/employees.routes.js';
 import productionRequirementRoutes from './modules/productionRequirements/productionRequirements.routes.js';
 import userRoutes from './modules/users/users.routes.js';
+import analyticsRoutes from './modules/analytics/analytics.routes.js';
 import { ok } from './utils/http.js';
 
 export const app = express();
@@ -66,6 +67,7 @@ api.use('/cash-transactions', requireAuth, cashRoutes);
 api.use('/payrolls', requireAuth, payrollRoutes);
 api.use('/attendances', requireAuth, attendanceRoutes);
 api.use('/employees', requireAuth, employeeRoutes);
+api.use('/analytics', requireAuth, analyticsRoutes);
 
 app.use('/api/v1', api);
 app.use(notFound);
