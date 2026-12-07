@@ -97,3 +97,18 @@ export async function correctAttendance(id, input) {
     return updated;
   });
 }
+
+export async function deleteAttendance(id) {
+  return withTransaction(async (client) => {
+    await lockPayrollInputs(client);
+    const { rows: [entry] } = await client.query(
+      `SELECT a.id, a.attendance_date::text FROM daily_attendances a JOIN employees e ON e.id = a.employee_id
+        WHERE a.id = $1 AND e.employment_type = 'harian' FOR UPDATE OF a`,
+      [id],
+    );
+    if (!entry) throw new ApiError(404, 'NOT_FOUND', 'Catatan absensi tidak ditemukan.');
+    await requireOpenDay(client, entry.attendance_date);
+    await client.query('DELETE FROM daily_attendances WHERE id = $1', [id]);
+    return { id };
+  });
+}
