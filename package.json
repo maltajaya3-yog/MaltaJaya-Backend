@@ -15,7 +15,8 @@
     "db:reset": "docker compose down -v && docker compose up -d db",
     "db:migrate": "node --env-file=.env scripts/migrate.js",
     "seed:users": "node --env-file=.env scripts/seed-users.js",
-    "seed:products": "node --env-file=.env scripts/seed-products.js"
+    "seed:products": "node --env-file=.env scripts/seed-products.js",
+    "seed:review": "node --env-file=.env scripts/seed-review.js"
   },
   "dependencies": {
     "bcryptjs": "^3.0.3",
