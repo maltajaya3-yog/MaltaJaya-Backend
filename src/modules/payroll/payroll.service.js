@@ -25,7 +25,9 @@ async function readPeriod(client, id, lock = false) {
 
 async function readSlips(client, id, lock = false) {
   const { rows } = await client.query(
-    `SELECT i.id, i.employee_id, i.payroll_type, i.net_pay, i.days_worked::text, i.qc_passed_units, i.source_details, e.employee_code, e.full_name
+    `SELECT i.id, i.employee_id, i.payroll_type, i.net_pay, i.days_worked::text, i.qc_passed_units, i.source_details,
+            i.base_pay, i.overtime_hours::text, i.overtime_pay, i.late_minutes, i.late_deduction, i.craft_bonus_days,
+            i.craft_bonus_pay, i.gross_pay, i.cash_advance_deduction, e.employee_code, e.full_name
        FROM payroll_items i JOIN employees e ON e.id = i.employee_id
       WHERE i.payroll_period_id = $1 ORDER BY e.full_name, e.id ${lock ? 'FOR UPDATE OF i' : ''}`, [id],
   );

@@ -5,7 +5,7 @@ import { ROLES } from '../../roles.js';
 import { ApiError, asyncHandler, ok } from '../../utils/http.js';
 import { requireUuid, validate } from '../../utils/validate.js';
 import { getPayrollPeriod, listPayrollPeriods, recordPayrollPayment } from './payroll.service.js';
-import { createPayrollDraft, recalculatePayrollDraft } from './payrollDrafts.service.js';
+import { createPayrollDraft, recalculatePayrollDraft, setCashAdvance } from './payrollDrafts.service.js';
 
 const calendarDate = Joi.string().pattern(/^(?!0000)\d{4}-\d{2}-\d{2}$/).required();
 const draftSchema = Joi.object({
@@ -16,6 +16,10 @@ const draftSchema = Joi.object({
 
 const paymentSchema = Joi.object({
   expected_net_total: Joi.number().integer().min(1).max(Number.MAX_SAFE_INTEGER).required().label('Total bersih'),
+});
+
+const cashAdvanceSchema = Joi.object({
+  amount: Joi.number().integer().min(0).max(100_000_000).required().label('Bon'),
 });
 
 const payrollRoutes = Router();
@@ -37,6 +41,12 @@ payrollRoutes.post('/', asyncHandler(async (req, res) => {
 payrollRoutes.patch('/:id/recalculate', asyncHandler(async (req, res) =>
   ok(res, await recalculatePayrollDraft(requireUuid(req.params.id, 'Periode payroll')),
     { message: 'Draf payroll dihitung ulang' })));
+payrollRoutes.patch('/:id/items/:itemId/cash-advance', asyncHandler(async (req, res) => {
+  const id = requireUuid(req.params.id, 'Periode payroll');
+  const itemId = requireUuid(req.params.itemId, 'Slip');
+  const { amount } = validate(cashAdvanceSchema, req.body);
+  return ok(res, await setCashAdvance(id, itemId, amount), { message: 'Bon tersimpan' });
+}));
 payrollRoutes.get('/:id', asyncHandler(async (req, res) =>
   ok(res, await getPayrollPeriod(requireUuid(req.params.id, 'Periode payroll')))));
 payrollRoutes.patch('/:id/finalize', asyncHandler(async (req, res) => {

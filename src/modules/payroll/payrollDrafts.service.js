@@ -5,19 +5,32 @@ import { lockPayrollInputs } from './payrollLock.js';
 const jakartaToday = "(NOW() AT TIME ZONE 'Asia/Jakarta')::date";
 const periodFields = 'id, period_name, start_date::text, end_date::text, status';
 
+// Toleransi telat untuk premi kerajinan: telat lebih dari ini pada suatu hari menggugurkan premi hari itu.
+export const CRAFT_BONUS_LATE_TOLERANCE_MINUTES = 15;
+
 const payrollInputsSql = `
   WITH attendance AS (
     SELECT e.id AS employee_id, e.employee_code, e.employment_type,
            'harian' AS payroll_type, SUM(a.work_day_credit)::text AS days_worked, 0 AS qc_passed_units,
            ROUND(SUM(a.work_day_credit) * e.daily_rate)::text AS base_pay,
+           SUM(a.overtime_hours)::text AS overtime_hours,
+           SUM(a.late_minutes)::bigint AS late_minutes,
+           COUNT(*) FILTER (WHERE a.craft_bonus_eligible AND a.work_day_credit > 0 AND a.late_minutes <= $3)::bigint
+             AS craft_bonus_days,
+           -- Lembur = jam × tarif per jam; potongan telat = menit × (tarif per jam ÷ 60); premi = hari × premi per hari.
+           ROUND(SUM(a.overtime_hours) * e.hourly_rate)::text AS overtime_pay,
+           ROUND(SUM(a.late_minutes) * e.hourly_rate / 60.0)::text AS late_deduction,
+           (COUNT(*) FILTER (WHERE a.craft_bonus_eligible AND a.work_day_credit > 0 AND a.late_minutes <= $3)
+             * e.craft_bonus_rate)::text AS craft_bonus_pay,
            CASE
              WHEN e.employment_type <> 'harian' THEN 'Jenis pekerja pada absensi perlu diperiksa.'
-             WHEN BOOL_OR(a.overtime_hours > 0 OR a.late_minutes > 0 OR a.craft_bonus_eligible)
-               THEN 'Absensi memuat lembur, telat, atau premi. Aturan perhitungan komponen tersebut perlu dikonfirmasi.'
              WHEN e.daily_rate <= 0 AND SUM(a.work_day_credit) > 0 THEN 'Tarif harian belum diisi.'
+             WHEN e.hourly_rate <= 0 AND BOOL_OR(a.overtime_hours > 0 OR a.late_minutes > 0)
+               THEN 'Tarif lembur per jam belum diisi (dipakai untuk lembur dan potongan telat).'
            END AS blocked_reason,
-           JSONB_BUILD_OBJECT('daily_rate', e.daily_rate, 'attendance_ids',
-             JSONB_AGG(a.id ORDER BY a.attendance_date, a.id)) AS source_details
+           JSONB_BUILD_OBJECT('daily_rate', e.daily_rate, 'hourly_rate', e.hourly_rate,
+             'craft_bonus_rate', e.craft_bonus_rate, 'late_tolerance_minutes', $3::int,
+             'attendance_ids', JSONB_AGG(a.id ORDER BY a.attendance_date, a.id)) AS source_details
       FROM daily_attendances a JOIN employees e ON e.id = a.employee_id
      WHERE a.attendance_date BETWEEN $1 AND $2
      GROUP BY e.id
@@ -34,6 +47,8 @@ const payrollInputsSql = `
     SELECT q.employee_id, e.employee_code, e.employment_type, 'borongan' AS payroll_type,
            '0' AS days_worked, SUM(q.quantity)::bigint AS qc_passed_units,
            SUM(q.quantity::numeric * q.piecework_rate)::text AS base_pay,
+           '0' AS overtime_hours, 0::bigint AS late_minutes, 0::bigint AS craft_bonus_days,
+           '0' AS overtime_pay, '0' AS late_deduction, '0' AS craft_bonus_pay,
            CASE
              WHEN e.employment_type IS DISTINCT FROM 'borongan' THEN 'Perajin pada hasil inspeksi QC perlu diperiksa.'
              WHEN BOOL_OR(q.piecework_rate <= 0) THEN 'Tarif borongan produk belum diisi.'
@@ -47,7 +62,7 @@ const payrollInputsSql = `
   SELECT * FROM attendance
   UNION ALL SELECT * FROM piecework
   UNION ALL
-  SELECT NULL, NULL, NULL, NULL, '0', 0, '0',
+  SELECT NULL, NULL, NULL, NULL, '0', 0, '0', '0', 0, 0, '0', '0', '0',
          'Ada batch QC lama tanpa rincian inspeksi pada periode ini. Periksa riwayat batch sebelum membuat rekap.',
          NULL
    WHERE EXISTS (
@@ -58,7 +73,8 @@ const payrollInputsSql = `
    )`;
 
 async function calculateSlips(client, period) {
-  const { rows } = await client.query(payrollInputsSql, [period.start_date, period.end_date]);
+  const { rows } = await client.query(payrollInputsSql,
+    [period.start_date, period.end_date, CRAFT_BONUS_LATE_TOLERANCE_MINUTES]);
   if (!rows.length) throw new ApiError(422, 'PAYROLL_INPUT_INCOMPLETE', 'Periode ini belum memiliki absensi atau unit yang lolos QC.');
   const blocked = rows.find((row) => row.blocked_reason);
   if (blocked) {
@@ -66,11 +82,29 @@ async function calculateSlips(client, period) {
     throw new ApiError(422, 'PAYROLL_INPUT_INCOMPLETE', blocked.blocked_reason + worker);
   }
 
-  const slips = rows.map((row) => ({ ...row, base_pay: Number(row.base_pay) }));
-  const total = slips.reduce((amount, slip) => amount + slip.base_pay, 0);
+  const slips = rows.map((row) => {
+    const amounts = {
+      base_pay: Number(row.base_pay),
+      overtime_pay: Number(row.overtime_pay),
+      craft_bonus_pay: Number(row.craft_bonus_pay),
+      late_deduction: Number(row.late_deduction),
+    };
+    const grossPay = amounts.base_pay + amounts.overtime_pay + amounts.craft_bonus_pay;
+    return {
+      ...row, ...amounts, late_minutes: Number(row.late_minutes), craft_bonus_days: Number(row.craft_bonus_days),
+      gross_pay: grossPay, net_pay: grossPay - amounts.late_deduction,
+    };
+  });
+  const negative = slips.find((slip) => slip.net_pay < 0);
+  if (negative) {
+    throw new ApiError(422, 'PAYROLL_INPUT_INCOMPLETE',
+      `Potongan telat melebihi gaji kotor (${negative.employee_code}). Periksa menit telat pada absensi.`);
+  }
+  const total = slips.reduce((amount, slip) => amount + slip.net_pay, 0);
   if (total <= 0) throw new ApiError(422, 'PAYROLL_INPUT_INCOMPLETE', 'Total gaji pada periode ini masih nol.');
   if (!Number.isSafeInteger(total) || slips.some((slip) =>
-    Number(slip.days_worked) > 999.99 || slip.qc_passed_units > 2147483647)) {
+    Number(slip.days_worked) > 999.99 || Number(slip.overtime_hours) > 9999.99
+    || slip.late_minutes > 2147483647 || slip.craft_bonus_days > 2147483647 || slip.qc_passed_units > 2147483647)) {
     throw new ApiError(422, 'PAYROLL_INPUT_INCOMPLETE', 'Nominal atau volume sumber melampaui kapasitas rekap.');
   }
   return slips;
@@ -84,7 +118,8 @@ export async function verifyGeneratedInputs(client, period, slips) {
   const byEmployee = new Map(calculated.map((item) => [item.employee_id, item]));
   if (calculated.length !== slips.length || slips.some((item) => {
     const fresh = byEmployee.get(item.employee_id);
-    return !fresh || item.net_pay !== fresh.base_pay || Number(item.days_worked) !== Number(fresh.days_worked)
+    // Bon (kasbon) diisi manual di slip, jadi gaji bersih hasil hitung = net_pay tersimpan + bon.
+    return !fresh || item.net_pay + item.cash_advance_deduction !== fresh.net_pay || Number(item.days_worked) !== Number(fresh.days_worked)
       || item.qc_passed_units !== fresh.qc_passed_units || item.payroll_type !== fresh.payroll_type
       || JSON.stringify(item.source_details) !== JSON.stringify(fresh.source_details);
   })) {
@@ -94,14 +129,66 @@ export async function verifyGeneratedInputs(client, period, slips) {
 
 async function writeSlips(client, id, slips) {
   await client.query(
-    `INSERT INTO payroll_items (payroll_period_id, employee_id, payroll_type, days_worked, qc_passed_units,
-                                base_pay, gross_pay, net_pay, source_details)
-     SELECT $1, employee_id, payroll_type, days_worked, qc_passed_units, base_pay, base_pay, base_pay, source_details
+    `INSERT INTO payroll_items (payroll_period_id, employee_id, payroll_type, days_worked, overtime_hours, late_minutes,
+                                craft_bonus_days, qc_passed_units, base_pay, overtime_pay, craft_bonus_pay, gross_pay,
+                                late_deduction, net_pay, source_details)
+     SELECT $1, employee_id, payroll_type, days_worked, overtime_hours, late_minutes, craft_bonus_days, qc_passed_units,
+            base_pay, overtime_pay, craft_bonus_pay, gross_pay, late_deduction, net_pay, source_details
        FROM JSONB_TO_RECORDSET($2::jsonb) AS slip(
-         employee_id uuid, payroll_type text, days_worked numeric, qc_passed_units integer,
-         base_pay bigint, source_details jsonb
+         employee_id uuid, payroll_type text, days_worked numeric, overtime_hours numeric, late_minutes integer,
+         craft_bonus_days integer, qc_passed_units integer, base_pay bigint, overtime_pay bigint, craft_bonus_pay bigint,
+         gross_pay bigint, late_deduction bigint, net_pay bigint, source_details jsonb
        )`, [id, JSON.stringify(slips)],
   );
+}
+
+// Bon yang sudah diisi tetap terbawa saat draf dihitung ulang.
+async function reapplyCashAdvances(client, id, slips, advances) {
+  if (!advances.length) return;
+  const netByEmployee = new Map(slips.map((slip) => [slip.employee_id, slip.net_pay]));
+  for (const advance of advances) {
+    const net = netByEmployee.get(advance.employee_id);
+    if (net === undefined) {
+      throw new ApiError(409, 'REQUEST_CONFLICT',
+        `Slip ${advance.employee_code} tidak ada lagi setelah dihitung ulang, padahal ada bon. Kosongkan bonnya dulu.`);
+    }
+    if (advance.amount > net) {
+      throw new ApiError(409, 'REQUEST_CONFLICT',
+        `Bon ${advance.employee_code} melebihi gaji bersih hasil hitung ulang. Kurangi bonnya dulu.`);
+    }
+  }
+  await client.query(
+    `UPDATE payroll_items i SET cash_advance_deduction = b.amount, net_pay = i.net_pay - b.amount
+       FROM JSONB_TO_RECORDSET($2::jsonb) AS b(employee_id uuid, amount bigint)
+      WHERE i.payroll_period_id = $1 AND i.employee_id = b.employee_id`,
+    [id, JSON.stringify(advances.map(({ employee_id, amount }) => ({ employee_id, amount })))],
+  );
+}
+
+export async function setCashAdvance(periodId, itemId, amount) {
+  return withTransaction(async (client) => {
+    await lockPayrollInputs(client);
+    const { rows: [period] } = await client.query(
+      'SELECT status FROM payroll_periods WHERE id = $1 FOR UPDATE', [periodId],
+    );
+    if (!period) throw new ApiError(404, 'NOT_FOUND', 'Periode payroll tidak ditemukan.');
+    if (period.status !== 'draft') {
+      throw new ApiError(409, 'INVALID_STATUS_TRANSITION', 'Bon hanya bisa diubah selama payroll masih draf.');
+    }
+    const { rows: [item] } = await client.query(
+      `SELECT id, gross_pay - late_deduction - prodo_deduction - other_deduction AS max_amount
+         FROM payroll_items WHERE id = $1 AND payroll_period_id = $2 FOR UPDATE`, [itemId, periodId],
+    );
+    if (!item) throw new ApiError(404, 'NOT_FOUND', 'Slip tidak ditemukan pada periode ini.');
+    if (amount > item.max_amount) {
+      throw new ApiError(422, 'VALIDATION_ERROR', 'Bon melebihi gaji setelah potongan lain.', [{ field: 'amount' }]);
+    }
+    const { rows: [updated] } = await client.query(
+      `UPDATE payroll_items SET cash_advance_deduction = $2, net_pay = $3 WHERE id = $1
+       RETURNING id, cash_advance_deduction, net_pay`, [itemId, amount, item.max_amount - amount],
+    );
+    return updated;
+  });
 }
 
 export async function createPayrollDraft({ request_id, start_date, end_date }, userId) {
@@ -153,8 +240,14 @@ export async function recalculatePayrollDraft(id) {
       throw new ApiError(409, 'INVALID_STATUS_TRANSITION', 'Hitung ulang hanya tersedia untuk draf yang dibuat dari absensi dan inspeksi QC.');
     }
     const slips = await calculateSlips(client, period);
+    const { rows: advances } = await client.query(
+      `SELECT i.employee_id, i.cash_advance_deduction AS amount, e.employee_code
+         FROM payroll_items i JOIN employees e ON e.id = i.employee_id
+        WHERE i.payroll_period_id = $1 AND i.cash_advance_deduction > 0`, [id],
+    );
     await client.query('DELETE FROM payroll_items WHERE payroll_period_id = $1', [id]);
     await writeSlips(client, id, slips);
+    await reapplyCashAdvances(client, id, slips, advances);
     return period;
   });
 }

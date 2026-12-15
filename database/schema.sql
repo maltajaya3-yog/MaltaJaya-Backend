@@ -36,6 +36,7 @@ CREATE TABLE IF NOT EXISTS employees (
     team_group      VARCHAR(50),
     daily_rate      BIGINT NOT NULL DEFAULT 0 CHECK (daily_rate >= 0),
     hourly_rate     BIGINT NOT NULL DEFAULT 0 CHECK (hourly_rate >= 0),
+    craft_bonus_rate BIGINT NOT NULL DEFAULT 10000 CHECK (craft_bonus_rate >= 0),
     is_active       BOOLEAN NOT NULL DEFAULT TRUE,
     created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at      TIMESTAMPTZ NOT NULL DEFAULT NOW()
@@ -421,9 +422,26 @@ CREATE INDEX IF NOT EXISTS idx_cash_transactions_date_dir
 -- DOMAIN 5: MODUL AI PENDUKUNG & RIWAYAT HASIL (T13, T14 - Naufal, Robbi, Dwi)
 -- =============================================================================
 
+-- 13b. Run perhitungan skor risiko (satu klik "Hitung skor terbaru" = satu run)
+CREATE SEQUENCE IF NOT EXISTS ai_risk_run_number_seq;
+
+CREATE TABLE IF NOT EXISTS ai_risk_runs (
+    id             UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    run_number     VARCHAR(40) NOT NULL UNIQUE,
+    model_name     VARCHAR(60) NOT NULL,
+    model_version  VARCHAR(30) NOT NULL,
+    customer_count INTEGER NOT NULL DEFAULT 0 CHECK (customer_count >= 0),
+    requested_by   UUID NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+    created_at     TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_ai_risk_runs_time
+    ON ai_risk_runs (created_at DESC);
+
 -- 14. Riwayat Prediksi Skor Risiko Keterlambatan Piutang (FastAPI ML Service)
 CREATE TABLE IF NOT EXISTS ai_risk_predictions (
     id                  UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    run_id              UUID REFERENCES ai_risk_runs(id) ON DELETE CASCADE,
     customer_id         UUID NOT NULL REFERENCES customers(id) ON DELETE CASCADE,
     model_name          VARCHAR(60) NOT NULL,
     model_version       VARCHAR(30) NOT NULL DEFAULT '1.0',
@@ -431,6 +449,8 @@ CREATE TABLE IF NOT EXISTS ai_risk_predictions (
     risk_score          NUMERIC(5,4) NOT NULL CHECK (risk_score >= 0 AND risk_score <= 1),
     risk_label          VARCHAR(20) NOT NULL CHECK (risk_label IN ('rendah', 'sedang', 'tinggi')),
     predicted_late      BOOLEAN NOT NULL,
+    top_factors_json    JSONB NOT NULL DEFAULT '[]'::jsonb,
+    display_metrics_json JSONB NOT NULL DEFAULT '{}'::jsonb,
     is_synthetic_data   BOOLEAN NOT NULL DEFAULT TRUE,
     requested_by        UUID NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
     created_at          TIMESTAMPTZ NOT NULL DEFAULT NOW()
@@ -439,9 +459,13 @@ CREATE TABLE IF NOT EXISTS ai_risk_predictions (
 CREATE INDEX IF NOT EXISTS idx_ai_risk_predictions_customer_time
     ON ai_risk_predictions (customer_id, created_at DESC);
 
+CREATE INDEX IF NOT EXISTS idx_ai_risk_predictions_run
+    ON ai_risk_predictions (run_id) WHERE run_id IS NOT NULL;
+
 -- 15. Riwayat Ringkasan Naratif Generatif (Owner/Manajer + Fallback Template)
 CREATE TABLE IF NOT EXISTS ai_narrative_summaries (
     id                  UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    run_id              UUID REFERENCES ai_risk_runs(id) ON DELETE CASCADE,
     summary_scope       VARCHAR(30) NOT NULL
                         CHECK (summary_scope IN ('overall_receivables', 'customer_risk', 'monthly_overview')),
     customer_id         UUID REFERENCES customers(id) ON DELETE SET NULL,
@@ -455,6 +479,9 @@ CREATE TABLE IF NOT EXISTS ai_narrative_summaries (
 
 CREATE INDEX IF NOT EXISTS idx_ai_narrative_summaries_time
     ON ai_narrative_summaries (created_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_ai_narrative_summaries_run
+    ON ai_narrative_summaries (run_id, created_at DESC) WHERE run_id IS NOT NULL;
 
 -- =============================================================================
 -- VIEWS ANALITIK & RINGKASAN (Untuk Express Backend & Dasbor Streamlit Ezra)
