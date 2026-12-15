@@ -15,8 +15,10 @@ import {
 } from './productionQc.service.js';
 
 const router = Router();
-const canRecordProduction = requireRole(ROLES.PRODUKSI, ROLES.OWNER_MANAGER);
-const canInspect = requireRole(ROLES.QC, ROLES.OWNER_MANAGER);
+// Owner & Manajer hanya mengajukan kebutuhan produksi dan memantau; pencatatan batch oleh Produksi, ACC QC oleh QC.
+const canRecordProduction = requireRole(ROLES.PRODUKSI);
+const canViewInspections = requireRole(ROLES.QC, ROLES.OWNER_MANAGER);
+const canInspect = requireRole(ROLES.QC);
 const uuid = Joi.string().guid().lowercase();
 const quantity = Joi.number().integer().min(0).max(2147483647);
 const date = Joi.string().pattern(/^\d{4}-\d{2}-\d{2}$/).custom((value, helpers) => {
@@ -75,7 +77,7 @@ router.get('/artisans', canRecordProduction, asyncHandler(async (req, res) => {
   return ok(res, items, { meta: pageMeta(filters, total) });
 }));
 
-router.get('/inspections', canInspect, asyncHandler(async (req, res) => {
+router.get('/inspections', canViewInspections, asyncHandler(async (req, res) => {
   const filters = validate(inspectionListSchema, req.query);
   if (filters.from && filters.to && filters.from > filters.to) {
     throw new ApiError(400, 'VALIDATION_ERROR', 'Tanggal awal tidak boleh setelah tanggal akhir.', [{ field: 'from' }]);
@@ -84,7 +86,7 @@ router.get('/inspections', canInspect, asyncHandler(async (req, res) => {
   return ok(res, items, { meta: { ...pageMeta(filters, total), totals } });
 }));
 
-router.get('/:id/events', canInspect, asyncHandler(async (req, res) =>
+router.get('/:id/events', canViewInspections, asyncHandler(async (req, res) =>
   ok(res, await listBatchEvents(requireUuid(req.params.id, 'Batch produksi')))));
 
 router.patch('/:id/inspect', canInspect, asyncHandler(async (req, res) => {
