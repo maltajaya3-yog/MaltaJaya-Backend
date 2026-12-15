@@ -1,0 +1,40 @@
+import { config } from '../../config.js';
+import { ApiError } from '../../utils/http.js';
+
+// Klien HTTP ke layanan FastAPI MaltaJaya-AI (server-ke-server). Browser tidak pernah memanggil
+// layanan ini langsung, jadi alamatnya tidak perlu publik dan data mentah mitra tetap di backend.
+
+const UNAVAILABLE = 'Layanan AI tidak dapat dihubungi. Pastikan server FastAPI MaltaJaya-AI berjalan, lalu coba lagi.';
+
+async function request(method, path, body) {
+  let res;
+  try {
+    res = await fetch(`${config.aiServiceUrl}${path}`, {
+      method,
+      headers: body ? { 'Content-Type': 'application/json' } : undefined,
+      body: body ? JSON.stringify(body) : undefined,
+      signal: AbortSignal.timeout(config.aiTimeoutMs),
+    });
+  } catch (err) {
+    const timedOut = err?.name === 'TimeoutError';
+    throw new ApiError(503, 'AI_UNAVAILABLE', timedOut ? 'Layanan AI terlalu lama merespons. Coba lagi sebentar lagi.' : UNAVAILABLE);
+  }
+
+  const data = await res.json().catch(() => null);
+  if (res.ok) return data;
+
+  // 503 dari FastAPI = artefak model belum dimuat/dilatih.
+  if (res.status === 503) {
+    throw new ApiError(503, 'AI_MODEL_NOT_READY', 'Model AI belum siap di server AI. Hubungi tim AI untuk melatih/memuat model.');
+  }
+  // 422 = data yang kita kirim tidak lolos validasi kontrak fitur; ini bug di sisi backend.
+  console.error(`[ai] ${method} ${path} -> ${res.status}`, JSON.stringify(data?.detail ?? data));
+  throw new ApiError(502, 'AI_BAD_RESPONSE', 'Layanan AI menolak permintaan. Coba lagi atau hubungi admin.');
+}
+
+export const aiClient = {
+  health: () => request('GET', '/health'),
+  /** features: 8 fitur kontrak T02 (lihat ai.features.js). */
+  riskPredict: (customerRef, features) => request('POST', '/ai/v1/risk-predict', { customer_ref: customerRef, features }),
+  catalogAnalyze: (payload) => request('POST', '/ai/v1/catalog-analyze', payload),
+};

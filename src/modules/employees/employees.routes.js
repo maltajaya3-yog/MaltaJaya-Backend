@@ -27,6 +27,7 @@ const fields = {
   team_group: Joi.string().trim().max(50).allow('', null).label('Kelompok'),
   daily_rate: rate('Tarif harian'),
   hourly_rate: rate('Tarif lembur per jam'),
+  craft_bonus_rate: rate('Premi per hari'),
 };
 
 const createSchema = Joi.object({
@@ -35,7 +36,7 @@ const createSchema = Joi.object({
   full_name: fields.full_name.required(),
   employment_type: fields.employment_type.required(),
   daily_rate: fields.daily_rate.default(0),
-  hourly_rate: fields.hourly_rate.default(0),
+  craft_bonus_rate: fields.craft_bonus_rate.default(10_000),
 });
 
 const updateSchema = Joi.object({ ...fields, is_active: Joi.boolean().label('Status aktif') }).min(1);

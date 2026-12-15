@@ -171,20 +171,21 @@ Respons `201` mengembalikan bukti pembayaran beserta `cash_transaction_id`. Peng
 | Method | Endpoint | Role | Keterangan |
 | :---: | :--- | :--- | :--- |
 | `GET` | `/production-qc` | `produksi`, `qc`, `inventory`, `owner_manager` | Daftar batch berpaginasi. Filter `?queue=pending` untuk unit menunggu QC dan `?queue=rework` untuk unit dalam perbaikan. |
-| `POST` | `/production-qc` | `produksi`, `owner_manager` | Buat batch dari `product_id`, `employee_id`, `production_date`, dan `produced_qty`. Produk dan perajin borongan harus aktif. Server menetapkan kode batch dan status awal `pending`. |
-| `GET` | `/production-qc/artisans` | `produksi`, `owner_manager` | Daftar perajin borongan aktif untuk pemilih batch. Respons berisi ID, kode, dan nama perajin. |
+| `POST` | `/production-qc` | `produksi` | Buat batch dari `product_id`, `employee_id`, `production_date`, dan `produced_qty`. Produk dan perajin borongan harus aktif. Server menetapkan kode batch dan status awal `pending`. |
+| `GET` | `/production-qc/artisans` | `produksi` | Daftar perajin borongan aktif untuk pemilih batch. Respons berisi ID, kode, dan nama perajin. |
 | `GET` | `/production-qc/inspections` | `qc`, `owner_manager` | Riwayat inspeksi berpaginasi. Filter opsional `?batch_id=<uuid>`. |
-| `PATCH` | `/production-qc/:id/inspect` | `qc`, `owner_manager` | Catat satu inspeksi dari unit yang sedang menunggu QC. Hanya unit lolos pada inspeksi ini yang menambah stok. |
-| `POST` | `/production-qc/:id/rework-complete` | `produksi`, `owner_manager` | Kembalikan unit yang selesai diperbaiki ke antrean QC pada batch yang sama. |
+| `PATCH` | `/production-qc/:id/inspect` | `qc` | Catat satu inspeksi dari unit yang sedang menunggu QC. Hanya unit lolos pada inspeksi ini yang menambah stok. |
+| `POST` | `/production-qc/:id/rework-complete` | `produksi` | Kembalikan unit yang selesai diperbaiki ke antrean QC pada batch yang sama. |
 | `GET` | `/employees` | `owner_manager` | Daftar karyawan aktif dari master. Gunakan `employment_type=harian` untuk pemilih absensi. |
-| `POST` / `PATCH` | `/employees` | `owner_manager` | Rencana T09 untuk mengelola master karyawan. |
+| `POST` / `PATCH` | `/employees` | `owner_manager` | Tambah dan ubah master karyawan. `PATCH` boleh memindah `employment_type` (mis. harian ↔ borongan) bila tidak ada slip di payroll yang belum dibayar, absensi atau unit lolos QC di luar periode yang sudah dibayar, dan batch yang masih menunggu QC atau dalam perbaikan. Jika belum memenuhi, respons `409 EMPLOYEE_IN_USE` dengan alasannya. |
 | `GET` | `/attendances?date=YYYY-MM-DD` | `owner_manager` | Daftar absensi karyawan harian dan status kunci tanggal. |
 | `POST` | `/attendances` | `owner_manager` | Simpan satu catatan per karyawan harian aktif per tanggal. Kirim kredit hari, jam lembur, menit telat, dan penanda premi. Permintaan identik mengembalikan catatan yang sama. |
 | `PATCH` | `/attendances/:id` | `owner_manager` | Koreksi nilai absensi menggunakan `revision` terbaru. Koreksi dan pencatatan baru ditolak pada periode yang sudah dibayar. |
 | `GET` | `/payrolls` | `owner_manager` | Daftar periode payroll yang tersimpan. |
-| `POST` | `/payrolls` | `owner_manager` | Simpan draf untuk 14 hari yang sudah berakhir dari `start_date` sampai `end_date`. Kirim `request_id`. Gaji dasar harian menggunakan kredit hari × tarif harian. Borongan memakai jumlah lolos per inspeksi dan tarif produk saat draf dihitung. Sumber dan tarif disimpan pada slip. Draf ditahan jika ada komponen yang belum punya aturan atau tarif belum diisi. |
+| `POST` | `/payrolls` | `owner_manager` | Simpan draf untuk 14 hari yang sudah berakhir dari `start_date` sampai `end_date`. Kirim `request_id`. Slip harian: pokok = kredit hari × tarif harian; lembur = jam × `hourly_rate`; potongan telat = menit × `hourly_rate` ÷ 60; premi = hari dicentang premi dengan telat ≤ 15 menit × `craft_bonus_rate` (default Rp10.000). Borongan memakai jumlah lolos per inspeksi dan tarif produk saat draf dihitung. Sumber dan tarif disimpan pada slip. Draf ditahan jika tarif belum diisi atau potongan telat melebihi gaji kotor. |
 | `GET` | `/payrolls/:id` | `owner_manager` | Slip gaji bersih, total periode, dan bukti kas jika pembayaran sudah dicatat. |
-| `PATCH` | `/payrolls/:id/recalculate` | `owner_manager` | Segarkan slip dari sumber untuk draf yang dihasilkan sistem. |
+| `PATCH` | `/payrolls/:id/recalculate` | `owner_manager` | Segarkan slip dari sumber untuk draf yang dihasilkan sistem. Bon yang sudah diisi tetap terbawa. |
+| `PATCH` | `/payrolls/:id/items/:itemId/cash-advance` | `owner_manager` | Isi bon (kasbon) pada slip draf: `{ amount }`, 0 untuk mengosongkan. Maksimal gaji setelah potongan lain; gaji bersih ikut berkurang. Ditolak setelah periode dibayar. |
 | `PATCH` | `/payrolls/:id/finalize` | `owner_manager` | Setelah periode berakhir dan gaji dibayarkan, konfirmasi `expected_net_total` dari rekap. Dalam satu transaksi, status menjadi `paid` dan satu pengeluaran agregat `gaji_payroll` dicatat dengan tanggal hari ini di Jakarta. Perubahan sumber pada slip hasil generator harus direkap ulang sebelum pencatatan kas. Pengiriman ulang dengan nominal yang sama mengembalikan bukti kas yang sama. |
 | `GET` | `/cash-transactions/months` | `owner_manager` | Daftar bulan dari bulan berjalan di Jakarta sampai bulan transaksi pertama. |
 | `GET` | `/cash-transactions?month=YYYY-MM` | `owner_manager` | Saldo awal, jumlah pemasukan dan pengeluaran, saldo akhir, serta transaksi dengan saldo berjalan. Cicilan tampil sebagai kategori `pelunasan_piutang`. |
@@ -242,10 +243,14 @@ sequenceDiagram
 ### Endpoint di Express (Dipanggil Frontend — Role: `owner_manager`)
 | Method | Endpoint Express | Keterangan |
 | :---: | :--- | :--- |
-| `POST` | `/api/v1/ai/receivable-risk/:customer_id` | Hitung skor risiko keterlambatan 1 pelanggan lewat FastAPI dan simpan ke `ai_risk_predictions`. |
-| `GET` | `/api/v1/ai/receivable-risk/history` | Ambil riwayat prediksi risiko tersimpan (`?customer_id=&limit=20`). |
-| `POST` | `/api/v1/ai/narrative-summary` | Minta ringkasan naratif generatif atas daftar risiko piutang & simpan ke `ai_narrative_summaries`. |
-| `GET` | `/api/v1/ai/narrative-summary/history` | Ambil riwayat ringkasan naratif tersimpan (mencegah pemanggilan ulang API saat demo). |
+| `GET` | `/api/v1/ai/health` | Status layanan FastAPI dan model yang termuat. |
+| `POST` | `/api/v1/ai/risk-runs` | Hitung 8 fitur piutang tempo per toko, kirim ke `/ai/v1/risk-predict` dengan ID anonim, simpan satu run (`RR-0001`) beserta prediksi ke `ai_risk_runs` / `ai_risk_predictions`. |
+| `GET` | `/api/v1/ai/risk-runs` | Riwayat run skor risiko beserta hasil per toko (`?limit=20`, maks. 50). |
+| `POST` | `/api/v1/ai/summaries` | Ringkasan naratif untuk satu run (`{ run_id }`). Sementara memakai templat backend dari angka agregat (`is_fallback: true`) sampai endpoint LLM tersedia. |
+| `GET` | `/api/v1/ai/summaries` | Riwayat ringkasan naratif tersimpan. |
+| `POST` | `/api/v1/ai/catalog-analyze` | Role `owner_manager`, `inventory`. Teruskan data barang ke `/ai/v1/catalog-analyze` untuk estimasi harga wajar. |
+
+> Draf awal (`/ai/receivable-risk/:customer_id`, `/ai/narrative-summary`) diganti oleh endpoint run di atas. FastAPI tidak tersedia → `503 AI_UNAVAILABLE`; model belum dimuat → `503 AI_MODEL_NOT_READY`.
 
 ### Kontrak Endpoint FastAPI (Dibangun Naufal & Robbi — `T13`)
 Keamanan antar-layanan: Header `X-Internal-API-Key: <SHARED_SECRET>` (disimpan di environment variable Render).
