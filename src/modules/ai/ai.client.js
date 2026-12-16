@@ -6,14 +6,14 @@ import { ApiError } from '../../utils/http.js';
 
 const UNAVAILABLE = 'Layanan AI tidak dapat dihubungi. Pastikan server FastAPI MaltaJaya-AI berjalan, lalu coba lagi.';
 
-async function request(method, path, body) {
+async function request(method, path, body, timeoutMs = config.aiTimeoutMs) {
   let res;
   try {
     res = await fetch(`${config.aiServiceUrl}${path}`, {
       method,
       headers: body ? { 'Content-Type': 'application/json' } : undefined,
       body: body ? JSON.stringify(body) : undefined,
-      signal: AbortSignal.timeout(config.aiTimeoutMs),
+      signal: AbortSignal.timeout(timeoutMs),
     });
   } catch (err) {
     const timedOut = err?.name === 'TimeoutError';
@@ -37,4 +37,6 @@ export const aiClient = {
   /** features: 8 fitur kontrak T02 (lihat ai.features.js). */
   riskPredict: (customerRef, features) => request('POST', '/ai/v1/risk-predict', { customer_ref: customerRef, features }),
   catalogAnalyze: (payload) => request('POST', '/ai/v1/catalog-analyze', payload),
+  /** context: angka agregat saja (tanpa nama toko). Gemini bisa lebih lambat, jadi batas waktunya lebih longgar. */
+  narrativeSummary: (context) => request('POST', '/ai/v1/narrative-summary', context, Math.max(config.aiTimeoutMs, 20_000)),
 };

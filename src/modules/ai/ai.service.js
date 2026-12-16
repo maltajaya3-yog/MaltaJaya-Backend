@@ -195,10 +195,21 @@ export async function createSummary(runId, userId) {
       : 0,
   };
 
+  // Ringkasan generatif dari Gemini lewat layanan AI; bila gagal (kunci belum diatur, kuota habis,
+  // layanan mati), pakai ringkasan templat agar fitur tetap jalan dan ditandai sebagai cadangan.
+  let summary;
+  try {
+    const res = await aiClient.narrativeSummary(context);
+    summary = { provider: `${res.provider}:${res.model}`, text: res.summary_text, isFallback: false };
+  } catch (err) {
+    console.warn('[ai] ringkasan Gemini gagal, memakai templat:', err.message);
+    summary = { provider: 'templat-backend', text: buildSummary(context), isFallback: true };
+  }
+
   const { rows: [row] } = await query(
     `INSERT INTO ai_narrative_summaries (run_id, summary_scope, provider, prompt_context_json, summary_text, is_fallback, requested_by)
-     VALUES ($1, 'overall_receivables', 'templat-backend', $2, $3, TRUE, $4) RETURNING id`,
-    [runId, JSON.stringify(context), buildSummary(context), userId],
+     VALUES ($1, 'overall_receivables', $2, $3, $4, $5, $6) RETURNING id`,
+    [runId, summary.provider, JSON.stringify(context), summary.text, summary.isFallback, userId],
   );
   const { rows } = await query(`${SUMMARY_SELECT} WHERE s.id = $1`, [row.id]);
   return rows[0];
