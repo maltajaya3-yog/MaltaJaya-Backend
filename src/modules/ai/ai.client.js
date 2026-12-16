@@ -11,7 +11,10 @@ async function request(method, path, body, timeoutMs = config.aiTimeoutMs) {
   try {
     res = await fetch(`${config.aiServiceUrl}${path}`, {
       method,
-      headers: body ? { 'Content-Type': 'application/json' } : undefined,
+      headers: {
+        ...(body ? { 'Content-Type': 'application/json' } : {}),
+        ...(config.aiApiKey ? { 'X-API-Key': config.aiApiKey } : {}),
+      },
       body: body ? JSON.stringify(body) : undefined,
       signal: AbortSignal.timeout(timeoutMs),
     });
@@ -26,6 +29,11 @@ async function request(method, path, body, timeoutMs = config.aiTimeoutMs) {
   // 503 dari FastAPI = artefak model belum dimuat/dilatih.
   if (res.status === 503) {
     throw new ApiError(503, 'AI_MODEL_NOT_READY', 'Model AI belum siap di server AI. Hubungi tim AI untuk melatih/memuat model.');
+  }
+  // 401 = AI_API_KEY di backend tidak sama dengan INTERNAL_API_KEY di layanan AI; ini salah konfigurasi server.
+  if (res.status === 401) {
+    console.error('[ai] Ditolak layanan AI: periksa AI_API_KEY (backend) dan INTERNAL_API_KEY (AI).');
+    throw new ApiError(502, 'AI_AUTH_FAILED', 'Layanan AI menolak koneksi dari server. Hubungi admin.');
   }
   // 422 = data yang kita kirim tidak lolos validasi kontrak fitur; ini bug di sisi backend.
   console.error(`[ai] ${method} ${path} -> ${res.status}`, JSON.stringify(data?.detail ?? data));
