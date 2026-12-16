@@ -19,6 +19,7 @@ import productionRequirementRoutes from './modules/productionRequirements/produc
 import userRoutes from './modules/users/users.routes.js';
 import analyticsRoutes from './modules/analytics/analytics.routes.js';
 import aiRoutes from './modules/ai/ai.routes.js';
+import dsRoutes from './modules/ds/ds.routes.js';
 import { ok } from './utils/http.js';
 
 export const app = express();
@@ -70,6 +71,8 @@ api.use('/attendances', requireAuth, attendanceRoutes);
 api.use('/employees', requireAuth, employeeRoutes);
 api.use('/analytics', requireAuth, analyticsRoutes);
 api.use('/ai', requireAuth, aiRoutes);
+// Dasbor Data Science: memakai token khusus DS (lihat modules/ds/dsToken.js), bukan token login.
+api.use('/ds', dsRoutes);
 
 app.use('/api/v1', api);
 app.use(notFound);

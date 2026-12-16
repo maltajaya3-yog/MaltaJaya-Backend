@@ -15,6 +15,8 @@ export const requireAuth = asyncHandler(async (req, _res, next) => {
   } catch {
     throw new ApiError(401, 'UNAUTHORIZED', 'Sesi berakhir. Silakan masuk kembali.');
   }
+  // Token login tidak punya audience. Token ber-audience (mis. token dasbor DS) hanya untuk endpoint-nya sendiri.
+  if (payload.aud !== undefined) throw new ApiError(401, 'UNAUTHORIZED', 'Silakan masuk terlebih dahulu.');
 
   const { rows } = await query('SELECT id, full_name, role, is_active FROM users WHERE id = $1', [payload.sub]);
   const user = rows[0];
