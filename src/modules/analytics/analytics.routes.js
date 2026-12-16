@@ -5,6 +5,7 @@ import { ROLES } from '../../roles.js';
 import { asyncHandler, ok, pageMeta } from '../../utils/http.js';
 import { validate } from '../../utils/validate.js';
 import { getSummary, listCollectionPriority } from './analytics.service.js';
+import { issueDsToken } from '../ds/dsToken.js';
 
 const summarySchema = Joi.object({
   months: Joi.number().integer().valid(3, 6, 12).default(6).label('Rentang bulan'),
@@ -29,5 +30,8 @@ analyticsRoutes.get('/collection-priority', asyncHandler(async (req, res) => {
   const { items, total } = await listCollectionPriority(filters);
   return ok(res, items, { meta: pageMeta(filters, total) });
 }));
+
+// Token berumur pendek untuk dasbor Data Science (Streamlit) yang disematkan di Beranda & Analisis.
+analyticsRoutes.post('/ds-token', (req, res) => ok(res, issueDsToken(req.user.id)));
 
 export default analyticsRoutes;
