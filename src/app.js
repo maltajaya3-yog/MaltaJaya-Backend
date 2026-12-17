@@ -12,6 +12,7 @@ import { customerRoutes, invoiceRoutes } from './modules/invoices/invoices.route
 import productionQcRoutes from './modules/productionQc/productionQc.routes.js';
 import { receivableRoutes } from './modules/receivables/receivables.routes.js';
 import cashRoutes from './modules/cash/cash.routes.js';
+import archiveRoutes from './modules/archive/archive.routes.js';
 import payrollRoutes from './modules/payroll/payroll.routes.js';
 import { attendanceRoutes } from './modules/attendances/attendance.routes.js';
 import employeeRoutes from './modules/employees/employees.routes.js';
@@ -66,6 +67,7 @@ api.use('/production-qc', requireAuth, productionQcRoutes);
 api.use('/production-requirements', requireAuth, productionRequirementRoutes);
 api.use('/receivables', requireAuth, receivableRoutes);
 api.use('/cash-transactions', requireAuth, cashRoutes);
+api.use('/archive', requireAuth, archiveRoutes);
 api.use('/payrolls', requireAuth, payrollRoutes);
 api.use('/attendances', requireAuth, attendanceRoutes);
 api.use('/employees', requireAuth, employeeRoutes);

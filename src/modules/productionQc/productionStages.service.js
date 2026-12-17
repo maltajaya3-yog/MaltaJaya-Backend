@@ -46,7 +46,7 @@ function summarize(target, totals) {
 }
 
 async function lockStageBatch(client, batchId) {
-  const { rows: [batch] } = await client.query(`${BATCH_SELECT} WHERE b.id = $1 FOR UPDATE OF b`, [batchId]);
+  const { rows: [batch] } = await client.query(`${BATCH_SELECT} WHERE b.id = $1 AND b.deleted_at IS NULL FOR UPDATE OF b`, [batchId]);
   if (!batch) throw new ApiError(404, 'NOT_FOUND', 'Batch produksi tidak ditemukan.');
   if (!batch.uses_stages) {
     throw new ApiError(409, 'LEGACY_BATCH', 'Batch ini memakai alur QC lama (tanpa proses). Periksa lewat form QC lama.');

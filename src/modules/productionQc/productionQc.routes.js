@@ -26,6 +26,7 @@ import {
 const router = Router();
 // Pencatatan batch & perbaikan oleh Produksi, Owner & Manajer juga boleh (permintaan PIC). ACC QC tetap oleh QC.
 const canRecordProduction = requireRole(ROLES.PRODUKSI, ROLES.OWNER_MANAGER);
+const canCreateBatch = requireRole(ROLES.PRODUKSI, ROLES.OWNER_MANAGER, ROLES.INVENTORY);
 const canViewInspections = requireRole(ROLES.QC, ROLES.OWNER_MANAGER);
 const canInspect = requireRole(ROLES.QC, ROLES.OWNER_MANAGER);
 // QC memilih perajin per proses, jadi QC juga boleh membaca daftar perajin borongan.
@@ -104,7 +105,7 @@ router.get('/', requireRole(...ALL_ROLES), asyncHandler(async (req, res) => {
   return ok(res, items, { meta: pageMeta(filters, total) });
 }));
 
-router.post('/', canRecordProduction, asyncHandler(async (req, res) => {
+router.post('/', canCreateBatch, asyncHandler(async (req, res) => {
   const batch = await createBatch(validate(batchCreateSchema, req.body), req.user.id);
   return ok(res, batch, { status: 201, message: 'Batch produksi dicatat' });
 }));

@@ -177,7 +177,7 @@ export async function setCashAdvance(periodId, itemId, amount) {
   return withTransaction(async (client) => {
     await lockPayrollInputs(client);
     const { rows: [period] } = await client.query(
-      'SELECT status FROM payroll_periods WHERE id = $1 FOR UPDATE', [periodId],
+      'SELECT status FROM payroll_periods WHERE id = $1 AND deleted_at IS NULL FOR UPDATE', [periodId],
     );
     if (!period) throw new ApiError(404, 'NOT_FOUND', 'Periode payroll tidak ditemukan.');
     if (period.status !== 'draft') {
@@ -217,7 +217,7 @@ export async function createPayrollDraft({ request_id, start_date, end_date }, u
     const { rows: [eligibility] } = await client.query(
       `SELECT
         $2::date < ${jakartaToday} AS closed,
-        EXISTS(SELECT 1 FROM payroll_periods WHERE start_date <= $2::date AND end_date >= $1::date) AS overlapping`,
+        EXISTS(SELECT 1 FROM payroll_periods WHERE deleted_at IS NULL AND start_date <= $2::date AND end_date >= $1::date) AS overlapping`,
       [start_date, end_date],
     );
     if (!eligibility.closed) throw new ApiError(409, 'INVALID_STATUS_TRANSITION', 'Pilih periode yang sudah berakhir.');
@@ -238,7 +238,7 @@ export async function recalculatePayrollDraft(id) {
   return withTransaction(async (client) => {
     await lockPayrollInputs(client);
     const { rows: [period] } = await client.query(
-      `SELECT ${periodFields} FROM payroll_periods WHERE id = $1 FOR UPDATE`, [id],
+      `SELECT ${periodFields} FROM payroll_periods WHERE id = $1 AND deleted_at IS NULL FOR UPDATE`, [id],
     );
     if (!period) throw new ApiError(404, 'NOT_FOUND', 'Periode payroll tidak ditemukan.');
     const { rows: [summary] } = await client.query(

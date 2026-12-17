@@ -2,19 +2,19 @@ import { createHash, randomUUID } from 'node:crypto';
 import { query, withTransaction } from '../../db.js';
 import { applyMovement, lockProduct } from '../stock/stock.service.js';
 import { ApiError } from '../../utils/http.js';
-import { invoiceOutstandingSql, invoicePaymentTotalsJoin, jakartaTodaySql } from './invoiceBalances.js';
+import { invoiceOutstandingSql, invoicePaymentTotalsJoin, invoiceReceivableSql, jakartaTodaySql } from './invoiceBalances.js';
 
 const projection = `
   SELECT i.id, i.invoice_number, i.invoice_date::text, i.payment_type, i.due_date::text,
-         i.subtotal, i.shipping_cost, i.total_amount, i.status, i.notes, i.customer_id,
+         i.subtotal, i.shipping_cost, i.shipping_on_account, i.total_amount, i.status, i.notes, i.customer_id,
+         ${invoiceReceivableSql} AS receivable_amount,
          COALESCE(i.buyer_name_snapshot, c.name) AS buyer_name,
          COALESCE(i.buyer_code_snapshot, c.customer_code) AS customer_code,
          COALESCE(i.buyer_city_snapshot, c.city) AS customer_city,
          COALESCE(i.buyer_phone_snapshot, c.phone) AS customer_phone,
          u.full_name AS created_by_name,
          COALESCE(lines.quantity, 0) AS quantity,
-         CASE WHEN i.payment_type = 'tempo'
-           THEN ${invoiceOutstandingSql} ELSE 0 END AS outstanding
+         (${invoiceOutstandingSql})::bigint AS outstanding
   FROM sales_invoices i
   LEFT JOIN customers c ON c.id = i.customer_id
   JOIN users u ON u.id = i.created_by
@@ -50,7 +50,7 @@ async function readInvoice(db, id, role) {
     `SELECT id, product_id, sku_snapshot, product_name_snapshot, qty, unit_price_snapshot, line_total
      FROM invoice_items WHERE invoice_id = $1 ORDER BY line_no`, [id],
   );
-  const payments = role === 'owner_manager' && invoice.payment_type === 'tempo'
+  const payments = role === 'owner_manager' && (invoice.payment_type === 'tempo' || invoice.shipping_on_account)
     ? (await db.query(`SELECT r.id, r.entry_date::text, r.description, r.credit, u.full_name
                        FROM receivable_entries r JOIN users u ON r.created_by = u.id
                        WHERE r.invoice_id = $1 AND r.entry_type = 'pembayaran'
@@ -69,6 +69,30 @@ function validateInvoiceDate(date) {
   if (!Number.isFinite(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== date || date > today || date.startsWith('0000')) {
     throw new ApiError(400, 'VALIDATION_ERROR', 'Tanggal nota tidak valid atau melebihi hari ini.', [{ field: 'invoice_date' }]);
   }
+}
+
+/**
+ * Pelanggan perorangan/gereja dengan nama sama (tanpa beda huruf/spasi) dipakai ulang; bila belum ada, dibuat.
+ * Kunci advisory per nama mencegah dua nota bersamaan membuat pelanggan kembar.
+ */
+async function findOrCreateBuyer(client, name, type) {
+  const clean = name.trim().replace(/\s+/g, ' ');
+  await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [`buyer:${type}:${clean.toLowerCase()}`]);
+  const columns = 'id, customer_code, name, city, phone, default_term_days';
+  const { rows: [existing] } = await client.query(
+    `SELECT ${columns} FROM customers
+      WHERE is_active AND customer_type = $1 AND LOWER(name) = LOWER($2) ORDER BY created_at LIMIT 1`,
+    [type, clean],
+  );
+  if (existing) return existing;
+  const prefix = type === 'gereja' ? 'GRJ' : 'PRG';
+  const code = `${prefix}-${randomUUID().replace(/-/g, '').slice(0, 8).toUpperCase()}`;
+  const { rows: [created] } = await client.query(
+    `INSERT INTO customers (customer_code, name, customer_type, notes)
+     VALUES ($1, $2, $3, 'Didaftarkan otomatis dari nota berongkir') RETURNING ${columns}`,
+    [code, clean, type],
+  );
+  return created;
 }
 
 export async function createInvoice(input, user) {
@@ -97,6 +121,9 @@ export async function createInvoice(input, user) {
          FROM customers WHERE id = $1 AND is_active`, [input.customer_id],
       ));
       if (!customer) throw new ApiError(404, 'NOT_FOUND', 'Pelanggan aktif tidak ditemukan.');
+    } else if (input.shipping_cost > 0) {
+      // Ongkir selalu masuk piutang, jadi pembeli perorangan/gereja didaftarkan sebagai pelanggan agar punya buku piutang.
+      customer = await findOrCreateBuyer(client, input.buyer_name, input.buyer_type ?? 'perorangan');
     }
 
     const totalsByProduct = new Map();
@@ -122,15 +149,18 @@ export async function createInvoice(input, user) {
     const month = input.invoice_date.slice(0, 7).replace('-', '/');
     const no = `MJ/${month}/${String(serial).padStart(4, '0')}`;
     const tempo = input.payment_type === 'tempo';
-    const days = tempo ? (input.term_days ?? customer.default_term_days) : null;
+    // Ongkir tidak dicetak di nota; selalu ditagihkan lewat piutang toko, juga untuk nota tunai.
+    const shippingOnAccount = input.shipping_cost > 0;
+    // Nota tunai dengan ongkir memakai tempo default toko sebagai jatuh tempo ongkirnya.
+    const days = tempo ? (input.term_days ?? customer.default_term_days) : shippingOnAccount ? customer.default_term_days : null;
     await client.query(
       `INSERT INTO sales_invoices (id, invoice_number, invoice_date, customer_id, buyer_name_snapshot, buyer_code_snapshot,
        buyer_city_snapshot, buyer_phone_snapshot, request_fingerprint, payment_type, due_date, subtotal, shipping_cost,
-       shipping_courier, total_amount, status, stock_deducted_at, notes, created_by)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$3::date + $11::int,$12,$13,$14,$15,'confirmed',NOW(),$16,$17)`,
+       shipping_courier, shipping_on_account, total_amount, status, stock_deducted_at, notes, created_by)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$3::date + $11::int,$12,$13,$14,$18,$15,'confirmed',NOW(),$16,$17)`,
       [id, no, input.invoice_date, customer?.id ?? null, customer?.name ?? input.buyer_name, customer?.customer_code ?? null,
         customer?.city ?? null, customer?.phone ?? null, fingerprint, input.payment_type, days, subtotal, input.shipping_cost,
-        input.shipping_courier ?? null, total, input.notes, user.id],
+        input.shipping_courier ?? null, total, input.notes, user.id, shippingOnAccount],
     );
     for (const [line, item] of input.items.entries()) {
       const p = products.get(item.product_id);
@@ -144,21 +174,21 @@ export async function createInvoice(input, user) {
       await applyMovement(client, { productId, type: 'invoice_out', qtyChange: -qty, reason: `Nota ${no}`,
         referenceType: 'invoice', referenceId: id, userId: user.id });
     }
-    if (tempo) {
-      // Bon hanya untuk subtotal dan ongkir dicatat sekali sebagai debit terpisah.
-      for (const [type, amount] of [['bon', subtotal], ['ongkir', input.shipping_cost]]) {
-        if (!amount) continue;
-        await client.query(
-          `INSERT INTO receivable_entries (customer_id, invoice_id, entry_date, due_date, entry_type, description, debit, created_by)
-           SELECT customer_id, id, invoice_date, due_date, $2, $3, $4, created_by FROM sales_invoices WHERE id = $1`,
-          [id, type, `${type === 'bon' ? 'Nota' : 'Ongkir nota'} ${no}`, amount],
-        );
-      }
-    } else if (total > 0) {
+    // Piutang: bon untuk subtotal (hanya tempo) dan ongkir sebagai debit terpisah (tempo maupun tunai).
+    for (const [type, amount] of [['bon', tempo ? subtotal : 0], ['ongkir', input.shipping_cost]]) {
+      if (!amount) continue;
+      await client.query(
+        `INSERT INTO receivable_entries (customer_id, invoice_id, entry_date, due_date, entry_type, description, debit, created_by)
+         SELECT customer_id, id, invoice_date, due_date, $2, $3, $4, created_by FROM sales_invoices WHERE id = $1`,
+        [id, type, `${type === 'bon' ? 'Nota' : 'Ongkir nota'} ${no}`, amount],
+      );
+    }
+    // Nota tunai: kas masuk hanya harga barang; ongkirnya menunggu dibayar lewat piutang.
+    if (!tempo && subtotal > 0) {
       await client.query(
         `INSERT INTO cash_transactions (transaction_date, direction, category, description, amount, reference_type, reference_id, created_by)
          VALUES ($1,'in','penjualan_tunai',$2,$3,'invoice',$4,$5)`,
-        [input.invoice_date, `Nota ${no}`, total, id, user.id],
+        [input.invoice_date, `Nota ${no}`, subtotal, id, user.id],
       );
     }
     return { invoice: await readInvoice(client, id, user.role), reused: false };

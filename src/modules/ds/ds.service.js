@@ -1,5 +1,5 @@
 import { query } from '../../db.js';
-import { invoicePaymentTotalsJoin, invoiceOutstandingSql, jakartaTodaySql } from '../invoices/invoiceBalances.js';
+import { invoiceHasReceivableSql, invoicePaymentTotalsJoin, invoiceOutstandingSql, jakartaTodaySql } from '../invoices/invoiceBalances.js';
 
 // Dataset untuk dasbor Data Science (repo MaltaJaya-DS). Nama kolom mengikuti kamus data DS
 // (sample_data/*.csv), jadi halaman Streamlit bisa memakai data sistem tanpa diubah.
@@ -18,7 +18,7 @@ const DATASETS = {
     WITH open_tempo AS (
       SELECT i.customer_id, i.invoice_date, i.due_date
         FROM sales_invoices i ${invoicePaymentTotalsJoin}
-       WHERE i.status = 'confirmed' AND i.payment_type = 'tempo' AND ${invoiceOutstandingSql} > 0
+       WHERE i.status = 'confirmed' AND ${invoiceHasReceivableSql} AND ${invoiceOutstandingSql} > 0
     ), aging AS (
       SELECT customer_id, MIN(invoice_date) AS oldest_invoice, MIN(due_date) AS next_due,
              GREATEST(0, ${jakartaTodaySql} - MIN(due_date))::int AS late
@@ -106,7 +106,7 @@ const DATASETS = {
   // Slip gaji periode terakhir yang sudah final/dibayar (bila belum ada, periode terbaru).
   payroll: `
     WITH period AS (
-      SELECT id, period_name FROM payroll_periods
+      SELECT id, period_name FROM payroll_periods WHERE deleted_at IS NULL
        ORDER BY (status <> 'draft') DESC, end_date DESC, created_at DESC LIMIT 1
     )
     SELECT pp.period_name AS periode, 'SISTEM' AS blok_payroll, UPPER(pi.payroll_type) AS tipe_gaji,

@@ -41,10 +41,11 @@ function toBatch({ stage_totals: stageTotals, ...batch }) {
 
 export async function listBatches({ queue, page, limit }) {
   // Batch per proses tetap di antrean QC sampai kelima proses lolos penuh (completed_at terisi).
-  const where = `WHERE $1::text IS NULL
+  // Batch yang diarsipkan (dibatalkan) tidak tampil di daftar maupun antrean QC.
+  const where = `WHERE b.deleted_at IS NULL AND ($1::text IS NULL
     OR ($1 = 'pending' AND ((NOT b.uses_stages AND b.produced_qty > b.passed_qty + b.rework_qty + b.rejected_qty)
                             OR (b.uses_stages AND b.completed_at IS NULL)))
-    OR ($1 = 'rework' AND b.rework_qty > 0)`;
+    OR ($1 = 'rework' AND b.rework_qty > 0))`;
   const [data, count] = await Promise.all([
     query(`SELECT ${BATCH_COLUMNS}, ${BATCH_DETAILS}, ${STAGE_TOTALS} FROM production_qc_records b ${BATCH_JOINS} ${where}
            ORDER BY b.production_date DESC, b.created_at DESC, b.id DESC LIMIT $2 OFFSET $3`,
@@ -219,7 +220,7 @@ async function recordAction(batchId, eventType, input, userId) {
     // Satu lock batch menyerialkan retry sekaligus inspeksi berbeda yang mengambil antrean yang sama.
     const { rows: [row] } = await client.query(
       `SELECT ${BATCH_COLUMNS}, ${BATCH_DETAILS} FROM production_qc_records b ${BATCH_JOINS}
-       WHERE b.id = $1 FOR UPDATE OF b`, [batchId],
+       WHERE b.id = $1 AND b.deleted_at IS NULL FOR UPDATE OF b`, [batchId],
     );
     if (!row) throw new ApiError(404, 'NOT_FOUND', 'Batch produksi tidak ditemukan.');
     if (row.uses_stages) {

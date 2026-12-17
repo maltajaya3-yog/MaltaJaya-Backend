@@ -172,6 +172,8 @@ CREATE TABLE IF NOT EXISTS sales_invoices (
     subtotal          BIGINT NOT NULL DEFAULT 0 CHECK (subtotal >= 0),
     shipping_cost     BIGINT NOT NULL DEFAULT 0 CHECK (shipping_cost >= 0),
     shipping_courier  VARCHAR(100),
+    -- TRUE = ongkir ditagihkan lewat piutang toko (tidak dicetak di nota), juga untuk nota tunai.
+    shipping_on_account BOOLEAN NOT NULL DEFAULT FALSE,
     total_amount      BIGINT NOT NULL DEFAULT 0 CHECK (total_amount >= 0),
     status            VARCHAR(20) NOT NULL DEFAULT 'confirmed'
                       CHECK (status IN ('draft', 'confirmed', 'void')),
@@ -184,7 +186,9 @@ CREATE TABLE IF NOT EXISTS sales_invoices (
     void_reason       TEXT,
     created_at        TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at        TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    CHECK (total_amount = subtotal + shipping_cost)
+    CHECK (total_amount = subtotal + shipping_cost),
+    CONSTRAINT sales_invoices_shipping_on_account_check
+        CHECK (NOT shipping_on_account OR (customer_id IS NOT NULL AND shipping_cost > 0))
 );
 
 CREATE INDEX IF NOT EXISTS idx_sales_invoices_customer_date
@@ -630,5 +634,44 @@ CREATE TRIGGER trg_production_qc_updated_at
 DROP TRIGGER IF EXISTS trg_payroll_periods_updated_at ON payroll_periods;
 CREATE TRIGGER trg_payroll_periods_updated_at
     BEFORE UPDATE ON payroll_periods FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+
+-- =============================================================================
+-- ARSIP (soft delete) + pengaturan aplikasi (migrasi 015)
+-- =============================================================================
+-- Arsip (soft delete) untuk pelanggan, batch produksi, draf payroll, dan karyawan.
+-- Data yang diarsipkan disembunyikan dari menu, bisa dipulihkan dari halaman Arsip, dan dihapus permanen
+-- otomatis setelah masa simpan (app_settings.archive_retention_days) bila tidak punya riwayat transaksi.
+ALTER TABLE customers ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ;
+ALTER TABLE customers ADD COLUMN IF NOT EXISTS deleted_by UUID REFERENCES users(id) ON DELETE SET NULL;
+ALTER TABLE customers ADD COLUMN IF NOT EXISTS delete_reason TEXT;
+
+ALTER TABLE production_qc_records ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ;
+ALTER TABLE production_qc_records ADD COLUMN IF NOT EXISTS deleted_by UUID REFERENCES users(id) ON DELETE SET NULL;
+ALTER TABLE production_qc_records ADD COLUMN IF NOT EXISTS delete_reason TEXT;
+
+ALTER TABLE payroll_periods ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ;
+ALTER TABLE payroll_periods ADD COLUMN IF NOT EXISTS deleted_by UUID REFERENCES users(id) ON DELETE SET NULL;
+ALTER TABLE payroll_periods ADD COLUMN IF NOT EXISTS delete_reason TEXT;
+
+ALTER TABLE employees ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ;
+ALTER TABLE employees ADD COLUMN IF NOT EXISTS deleted_by UUID REFERENCES users(id) ON DELETE SET NULL;
+ALTER TABLE employees ADD COLUMN IF NOT EXISTS delete_reason TEXT;
+
+CREATE INDEX IF NOT EXISTS idx_customers_deleted_at ON customers (deleted_at) WHERE deleted_at IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_production_qc_records_deleted_at ON production_qc_records (deleted_at) WHERE deleted_at IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_payroll_periods_deleted_at ON payroll_periods (deleted_at) WHERE deleted_at IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_employees_deleted_at ON employees (deleted_at) WHERE deleted_at IS NOT NULL;
+
+-- Pengaturan aplikasi sederhana (kunci → nilai teks).
+CREATE TABLE IF NOT EXISTS app_settings (
+    key         VARCHAR(60) PRIMARY KEY,
+    value       TEXT NOT NULL,
+    updated_by  UUID REFERENCES users(id) ON DELETE SET NULL,
+    updated_at  TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+-- Masa simpan arsip dalam hari sebelum dihapus permanen otomatis; 0 = tidak pernah dihapus otomatis.
+INSERT INTO app_settings (key, value) VALUES ('archive_retention_days', '30')
+ON CONFLICT (key) DO NOTHING;
 
 COMMIT;

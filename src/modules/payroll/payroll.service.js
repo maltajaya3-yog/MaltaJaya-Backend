@@ -12,6 +12,7 @@ export async function listPayrollPeriods() {
     `SELECT p.id, p.period_name, p.start_date::text, p.end_date::text, p.status,
             COUNT(i.id)::int AS worker_count, COALESCE(SUM(i.net_pay), 0)::bigint AS net_total
        FROM payroll_periods p LEFT JOIN payroll_items i ON i.payroll_period_id = p.id
+      WHERE p.deleted_at IS NULL
       GROUP BY p.id ORDER BY p.end_date DESC, p.start_date DESC, p.id`,
   );
   return rows.map((row) => ({ ...row, net_total: Number(row.net_total) }));
@@ -20,7 +21,7 @@ export async function listPayrollPeriods() {
 async function readPeriod(client, id, lock = false) {
   const { rows: [period] } = await client.query(
     `SELECT ${periodFields}, (${jakartaToday})::text AS today
-       FROM payroll_periods WHERE id = $1 ${lock ? 'FOR UPDATE' : ''}`, [id],
+       FROM payroll_periods WHERE id = $1 AND deleted_at IS NULL ${lock ? 'FOR UPDATE' : ''}`, [id],
   );
   if (!period) throw new ApiError(404, 'NOT_FOUND', 'Periode payroll tidak ditemukan.');
   return period;

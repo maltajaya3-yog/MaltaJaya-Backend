@@ -8,7 +8,7 @@ const FIELDS = `id, employee_code, full_name, alias_name, employment_type, team_
 export async function listEmployees({ employment_type = null, status = 'active', search = null }) {
   const { rows } = await query(
     `SELECT ${FIELDS} FROM employees
-      WHERE ($1::text IS NULL OR employment_type = $1)
+      WHERE deleted_at IS NULL AND ($1::text IS NULL OR employment_type = $1)
         AND ($2 = 'all' OR is_active = ($2 = 'active'))
         AND ($3::text IS NULL OR full_name ILIKE '%' || $3 || '%' OR employee_code ILIKE '%' || $3 || '%'
              OR alias_name ILIKE '%' || $3 || '%')
@@ -57,7 +57,7 @@ async function typeChangeBlocker(client, id) {
        EXISTS (SELECT 1 FROM daily_attendances a WHERE a.employee_id = $1
                  AND (a.work_day_credit > 0 OR a.overtime_hours > 0 OR a.late_minutes > 0 OR a.craft_bonus_eligible)
                  AND ${UNPAID_DATE('a.attendance_date')}) AS attendance,
-       EXISTS (SELECT 1 FROM production_qc_records b WHERE b.employee_id = $1
+       EXISTS (SELECT 1 FROM production_qc_records b WHERE b.employee_id = $1 AND b.deleted_at IS NULL
                  AND (b.produced_qty - b.passed_qty - b.rework_qty - b.rejected_qty > 0 OR b.rework_qty > 0)) AS open_batch,
        (EXISTS (SELECT 1 FROM production_qc_events q JOIN production_qc_records b ON b.id = q.batch_id
                 WHERE b.employee_id = $1 AND q.event_type = 'inspection' AND q.passed_qty > 0
@@ -66,7 +66,7 @@ async function typeChangeBlocker(client, id) {
                 WHERE s.employee_id = $1 AND s.event_type = 'inspection' AND s.passed_qty > 0
                   AND ${UNPAID_DATE('s.operation_date')})) AS piecework,
        EXISTS (SELECT 1 FROM payroll_items i JOIN payroll_periods pp ON pp.id = i.payroll_period_id
-                WHERE i.employee_id = $1 AND pp.status <> 'paid') AS open_slip`,
+                WHERE i.employee_id = $1 AND pp.status <> 'paid' AND pp.deleted_at IS NULL) AS open_slip`,
     [id],
   );
   if (r.open_slip) return 'masih ada slip pada draf payroll yang belum dibayar. Selesaikan atau bayar periode tersebut dulu.';
