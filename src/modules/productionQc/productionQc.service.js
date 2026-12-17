@@ -73,6 +73,61 @@ export async function listBatchEvents(batchId) {
   return { batch: toBatch(batch), events };
 }
 
+// Riwayat aktivitas menu Produksi: kebutuhan diajukan/dibatalkan, batch dicatat, hasil QC, perbaikan selesai.
+// Disusun dari tabel yang ada (tanpa tabel log terpisah), urut terbaru. Filter tanggal memakai zona Asia/Jakarta.
+const ACTIVITY_SQL = `
+  WITH activity AS (
+    SELECT r.id::text || ':req' AS id, 'pengajuan' AS grp, 'kebutuhan_diajukan' AS kind, r.created_at AS at,
+           r.requirement_code AS ref_code, NULL::text AS related_code, r.product_id, r.requested_qty AS qty,
+           NULL::int AS passed_qty, NULL::int AS rework_qty, NULL::int AS rejected_qty,
+           NULL::text AS employee_name, r.created_by AS actor_id,
+           CASE WHEN r.source = 'nota' THEN 'Kekurangan stok nota' ELSE 'Pengajuan manual' END
+             || COALESCE(' · ' || r.reference_note, '') AS notes
+      FROM production_requirements r
+    UNION ALL
+    SELECT r.id::text || ':cancel', 'pengajuan', 'kebutuhan_dibatalkan', r.cancelled_at, r.requirement_code, NULL, r.product_id,
+           r.requested_qty, NULL, NULL, NULL, NULL, r.cancelled_by, r.cancel_reason
+      FROM production_requirements r WHERE r.cancelled_at IS NOT NULL
+    UNION ALL
+    SELECT b.id::text || ':batch', 'batch', 'batch_dicatat', b.created_at, b.batch_code, rq.requirement_code, b.product_id,
+           b.produced_qty, NULL, NULL, NULL, w.full_name, b.recorded_by, NULL
+      FROM production_qc_records b
+      LEFT JOIN employees w ON w.id = b.employee_id
+      LEFT JOIN production_requirements rq ON rq.id = b.requirement_id
+    UNION ALL
+    SELECT e.id::text, 'batch', CASE e.event_type WHEN 'inspection' THEN 'qc_diperiksa' ELSE 'perbaikan_selesai' END,
+           e.created_at, b.batch_code, NULL, b.product_id,
+           CASE e.event_type WHEN 'inspection' THEN e.passed_qty + e.rework_qty + e.rejected_qty ELSE e.repaired_qty END,
+           CASE e.event_type WHEN 'inspection' THEN e.passed_qty END,
+           CASE e.event_type WHEN 'inspection' THEN e.rework_qty END,
+           CASE e.event_type WHEN 'inspection' THEN e.rejected_qty END,
+           w.full_name, e.actor_id, e.notes
+      FROM production_qc_events e
+      JOIN production_qc_records b ON b.id = e.batch_id
+      LEFT JOIN employees w ON w.id = b.employee_id
+  )`;
+const ACTIVITY_WHERE = `WHERE ($1::text IS NULL OR a.kind = $1) AND ($6::text IS NULL OR a.grp = $6)
+  AND ($2::date IS NULL OR (a.at AT TIME ZONE 'Asia/Jakarta')::date >= $2)
+  AND ($3::date IS NULL OR (a.at AT TIME ZONE 'Asia/Jakarta')::date <= $3)`;
+
+export async function listActivity({ group, kind, from, to, page, limit }) {
+  // $4/$5 (limit/offset) hanya dipakai query data; query hitung memakai placeholder kosong agar nomor $6 tetap sama.
+  const filter = [kind ?? null, from ?? null, to ?? null];
+  const grp = group ?? null;
+  const [data, count] = await Promise.all([
+    query(`${ACTIVITY_SQL}
+      SELECT a.id, a.grp AS "group", a.kind, a.at, a.ref_code, a.related_code, a.qty, a.passed_qty, a.rework_qty, a.rejected_qty,
+             a.employee_name, a.notes, p.sku_code AS product_sku, p.name AS product_name, p.size_label AS product_size,
+             u.full_name AS actor_name, u.role AS actor_role
+        FROM activity a JOIN products p ON p.id = a.product_id LEFT JOIN users u ON u.id = a.actor_id
+        ${ACTIVITY_WHERE}
+       ORDER BY a.at DESC, a.id DESC LIMIT $4 OFFSET $5`, [...filter, limit, (page - 1) * limit, grp]),
+    query(`${ACTIVITY_SQL} SELECT COUNT(*)::int AS total FROM activity a ${ACTIVITY_WHERE} AND $4::int IS NULL AND $5::int IS NULL`,
+      [...filter, null, null, grp]),
+  ]);
+  return { items: data.rows, total: count.rows[0].total };
+}
+
 export async function listArtisans({ page, limit }) {
   const where = "WHERE is_active AND employment_type = 'borongan'";
   const [data, count] = await Promise.all([
@@ -84,15 +139,19 @@ export async function listArtisans({ page, limit }) {
 }
 
 export async function createBatch(input, userId) {
-  const { product_id, employee_id, production_date, produced_qty, requirement_id = null } = input;
+  const { product_id, employee_id = null, production_date, produced_qty, requirement_id = null } = input;
   return withTransaction(async (client) => {
     const product = await lockProduct(client, product_id);
-    const { rows: [employee] } = await client.query(
-      "SELECT full_name FROM employees WHERE id = $1 AND is_active AND employment_type = 'borongan' FOR SHARE",
-      [employee_id],
-    );
-    if (!employee) {
-      throw new ApiError(404, 'NOT_FOUND', 'Perajin borongan aktif tidak ditemukan.');
+    // Perajin boleh kosong (batch dari Produksi); kalau diisi harus perajin borongan aktif.
+    let employee = null;
+    if (employee_id) {
+      ({ rows: [employee] } = await client.query(
+        "SELECT full_name FROM employees WHERE id = $1 AND is_active AND employment_type = 'borongan' FOR SHARE",
+        [employee_id],
+      ));
+      if (!employee) {
+        throw new ApiError(404, 'NOT_FOUND', 'Perajin borongan aktif tidak ditemukan.');
+      }
     }
     const requirement = requirement_id ? await lockOpenRequirement(client, requirement_id, product_id) : null;
 
@@ -105,7 +164,7 @@ export async function createBatch(input, userId) {
     );
     return toBatch({
       ...batch, product_sku: product.sku_code, product_name: product.name, product_size: product.size_label,
-      employee_name: employee.full_name, requirement_code: requirement?.requirement_code ?? null,
+      employee_name: employee?.full_name ?? null, requirement_code: requirement?.requirement_code ?? null,
     });
   });
 }

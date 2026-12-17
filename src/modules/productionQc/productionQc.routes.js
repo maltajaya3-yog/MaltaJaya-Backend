@@ -8,6 +8,7 @@ import {
   completeRework,
   createBatch,
   inspectBatch,
+  listActivity,
   listArtisans,
   listBatches,
   listBatchEvents,
@@ -15,10 +16,12 @@ import {
 } from './productionQc.service.js';
 
 const router = Router();
-// Owner & Manajer hanya mengajukan kebutuhan produksi dan memantau; pencatatan batch oleh Produksi, ACC QC oleh QC.
-const canRecordProduction = requireRole(ROLES.PRODUKSI);
+// Pencatatan batch & perbaikan oleh Produksi, Owner & Manajer juga boleh (permintaan PIC). ACC QC tetap oleh QC.
+const canRecordProduction = requireRole(ROLES.PRODUKSI, ROLES.OWNER_MANAGER);
 const canViewInspections = requireRole(ROLES.QC, ROLES.OWNER_MANAGER);
 const canInspect = requireRole(ROLES.QC);
+// Riwayat aktivitas tampil di menu Produksi (Owner & Manajer, Inventory, Produksi).
+const canViewActivity = requireRole(ROLES.OWNER_MANAGER, ROLES.INVENTORY, ROLES.PRODUKSI);
 const uuid = Joi.string().guid().lowercase();
 const quantity = Joi.number().integer().min(0).max(2147483647);
 const date = Joi.string().pattern(/^\d{4}-\d{2}-\d{2}$/).custom((value, helpers) => {
@@ -47,7 +50,8 @@ const inspectionListSchema = Joi.object({
 });
 const batchCreateSchema = Joi.object({
   product_id: uuid.required(),
-  employee_id: uuid.required(),
+  // Perajin opsional: Produksi mengirim batch ke QC tanpa mencantumkan perajin borongan.
+  employee_id: uuid.allow(null).default(null),
   production_date: date.required(),
   produced_qty: quantity.min(1).required(),
   requirement_id: uuid.allow(null),
@@ -59,6 +63,14 @@ const inspectionSchema = Joi.object({
   rejected_qty: quantity.required(),
 });
 const reworkSchema = Joi.object({ ...actionFields, repaired_qty: quantity.min(1).required() });
+const ACTIVITY_KINDS = ['kebutuhan_diajukan', 'kebutuhan_dibatalkan', 'batch_dicatat', 'qc_diperiksa', 'perbaikan_selesai'];
+const activityListSchema = Joi.object({
+  ...pagination,
+  group: Joi.string().valid('batch', 'pengajuan').label('Kelompok aktivitas'),
+  kind: Joi.string().valid(...ACTIVITY_KINDS).label('Jenis aktivitas'),
+  from: date.label('Tanggal awal'),
+  to: date.label('Tanggal akhir'),
+});
 
 router.get('/', requireRole(...ALL_ROLES), asyncHandler(async (req, res) => {
   const filters = validate(batchListSchema, req.query);
@@ -74,6 +86,15 @@ router.post('/', canRecordProduction, asyncHandler(async (req, res) => {
 router.get('/artisans', canRecordProduction, asyncHandler(async (req, res) => {
   const filters = validate(Joi.object(pagination), req.query);
   const { items, total } = await listArtisans(filters);
+  return ok(res, items, { meta: pageMeta(filters, total) });
+}));
+
+router.get('/activity', canViewActivity, asyncHandler(async (req, res) => {
+  const filters = validate(activityListSchema, req.query);
+  if (filters.from && filters.to && filters.from > filters.to) {
+    throw new ApiError(400, 'VALIDATION_ERROR', 'Tanggal awal tidak boleh setelah tanggal akhir.', [{ field: 'from' }]);
+  }
+  const { items, total } = await listActivity(filters);
   return ok(res, items, { meta: pageMeta(filters, total) });
 }));
 

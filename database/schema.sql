@@ -26,13 +26,13 @@ $$ LANGUAGE plpgsql;
 -- DOMAIN 1: KEPEGAWAIAN, AUTENTIKASI & HAK AKSES (T03, T09)
 -- =============================================================================
 
--- 1. Master Karyawan (Harian, Borongan, Prodo) - terpisah dari akun login
+-- 1. Master Karyawan (Harian: Rias/Plastik, Borongan: Cetak/Prodo/Cat di team_group) - terpisah dari akun login
 CREATE TABLE IF NOT EXISTS employees (
     id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     employee_code   VARCHAR(32) NOT NULL UNIQUE,
     full_name       VARCHAR(120) NOT NULL,
     alias_name      VARCHAR(120),
-    employment_type VARCHAR(20) NOT NULL CHECK (employment_type IN ('harian', 'borongan', 'prodo')),
+    employment_type VARCHAR(20) NOT NULL CHECK (employment_type IN ('harian', 'borongan')),
     team_group      VARCHAR(50),
     daily_rate      BIGINT NOT NULL DEFAULT 0 CHECK (daily_rate >= 0),
     hourly_rate     BIGINT NOT NULL DEFAULT 0 CHECK (hourly_rate >= 0),
