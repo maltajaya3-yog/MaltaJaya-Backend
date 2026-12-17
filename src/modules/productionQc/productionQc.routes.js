@@ -27,7 +27,7 @@ const router = Router();
 // Pencatatan batch & perbaikan oleh Produksi, Owner & Manajer juga boleh (permintaan PIC). ACC QC tetap oleh QC.
 const canRecordProduction = requireRole(ROLES.PRODUKSI, ROLES.OWNER_MANAGER);
 const canViewInspections = requireRole(ROLES.QC, ROLES.OWNER_MANAGER);
-const canInspect = requireRole(ROLES.QC);
+const canInspect = requireRole(ROLES.QC, ROLES.OWNER_MANAGER);
 // QC memilih perajin per proses, jadi QC juga boleh membaca daftar perajin borongan.
 const canListArtisans = requireRole(ROLES.PRODUKSI, ROLES.OWNER_MANAGER, ROLES.QC);
 // Riwayat aktivitas tampil di menu Produksi (Owner & Manajer, Inventory, Produksi).

@@ -425,6 +425,18 @@ CREATE TABLE IF NOT EXISTS payroll_items (
     UNIQUE (payroll_period_id, employee_id)
 );
 
+-- 13a. Kategori kas buatan pengguna (kode 'kat_...'), di luar kategori bawaan.
+CREATE TABLE IF NOT EXISTS cash_categories (
+    code        VARCHAR(40) PRIMARY KEY CHECK (code ~ '^kat_[a-z0-9]+$'),
+    direction   VARCHAR(10) NOT NULL CHECK (direction IN ('in', 'out')),
+    label       VARCHAR(60) NOT NULL CHECK (BTRIM(label) <> ''),
+    created_by  UUID REFERENCES users(id) ON DELETE SET NULL,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS uq_cash_categories_label
+    ON cash_categories (direction, LOWER(BTRIM(label)));
+
 -- 13. Transaksi Kas Bulanan (Pemasukan & Pengeluaran)
 CREATE TABLE IF NOT EXISTS cash_transactions (
     id               UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -441,7 +453,7 @@ CREATE TABLE IF NOT EXISTS cash_transactions (
                          'operasional',
                          'paket_cod',
                          'lainnya'
-                     )),
+                     ) OR category ~ '^kat_[a-z0-9]+$'),
     description      VARCHAR(255) NOT NULL,
     amount           BIGINT NOT NULL CHECK (amount > 0),
     reference_type   VARCHAR(30) CHECK (reference_type IN ('invoice', 'receivable', 'payroll', 'manual')),

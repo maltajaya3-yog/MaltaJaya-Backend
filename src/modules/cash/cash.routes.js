@@ -4,7 +4,16 @@ import { requireRole } from '../../middleware/auth.js';
 import { ROLES } from '../../roles.js';
 import { ApiError, asyncHandler, ok } from '../../utils/http.js';
 import { requireUuid, validate } from '../../utils/validate.js';
-import { createManualCash, deleteManualCash, getCashMonths, getCashReport, updateManualCash } from './cash.service.js';
+import {
+  createCashCategory,
+  createManualCash,
+  deleteCashCategory,
+  deleteManualCash,
+  getCashMonths,
+  getCashReport,
+  listCashCategories,
+  updateManualCash,
+} from './cash.service.js';
 
 const isoDate = Joi.string().pattern(/^\d{4}-\d{2}-\d{2}$/).custom((value, helpers) => {
   const parsed = new Date(value + 'T00:00:00Z');
@@ -27,17 +36,32 @@ const manualSchema = Joi.object({
   request_id: Joi.string().guid().lowercase().required(),
   transaction_date: Joi.string().pattern(/^\d{4}-\d{2}-\d{2}$/).required().label('Tanggal'),
   direction: Joi.string().valid('in', 'out').required(),
-  category: Joi.string().when('direction', {
-    is: 'in',
-    then: Joi.valid('lainnya'),
-    otherwise: Joi.valid('paket_cod', 'operasional', 'lainnya'),
-  }).required(),
+  // Bawaan atau kategori buatan ('kat_...'); kecocokan dengan arah dicek di service.
+  category: Joi.string().max(40).required().label('Kategori'),
   description: Joi.string().trim().max(120).required().label('Uraian'),
   amount: Joi.number().integer().min(1).max(1000000000).required().label('Jumlah'),
 });
 
+const categorySchema = Joi.object({
+  direction: Joi.string().valid('in', 'out').required(),
+  label: Joi.string().trim().min(2).max(60).required().label('Nama kategori'),
+});
+
 const cashRoutes = Router();
 cashRoutes.use(requireRole(ROLES.OWNER_MANAGER));
+
+cashRoutes.get('/categories', asyncHandler(async (_req, res) => ok(res, await listCashCategories())));
+
+cashRoutes.post('/categories', asyncHandler(async (req, res) => {
+  const input = validate(categorySchema, req.body);
+  return ok(res, await createCashCategory(input, req.user.id), { status: 201, message: 'Kategori ditambahkan' });
+}));
+
+cashRoutes.delete('/categories/:code', asyncHandler(async (req, res) => {
+  const code = String(req.params.code);
+  if (!/^kat_[a-z0-9]+$/.test(code)) throw new ApiError(400, 'VALIDATION_ERROR', 'Kategori bawaan tidak bisa dihapus.');
+  return ok(res, await deleteCashCategory(code), { message: 'Kategori dihapus' });
+}));
 
 cashRoutes.get('/months', asyncHandler(async (_req, res) => ok(res, await getCashMonths())));
 

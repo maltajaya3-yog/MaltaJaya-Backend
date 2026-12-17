@@ -1,7 +1,7 @@
 // Akses data produk. Perubahan jumlah stok TIDAK dilakukan di sini, tapi lewat stock.service.js.
 
 import { config } from '../../config.js';
-import { query } from '../../db.js';
+import { query, withTransaction } from '../../db.js';
 import { canAccess } from '../../roles.js';
 import { ApiError } from '../../utils/http.js';
 
@@ -62,7 +62,25 @@ export async function findProductBySku(skuCode) {
   return rows[0];
 }
 
+/**
+ * Nama barang wajib unik di antara produk aktif (tanpa beda huruf besar/kecil & spasi tepi),
+ * walaupun kodenya berbeda. Kunci advisory mencegah dua simpan bersamaan lolos dengan nama sama.
+ */
+async function assertNameAvailable(client, name, excludeId = null) {
+  await client.query("SELECT pg_advisory_xact_lock(hashtext('products.name'))");
+  const { rows } = await client.query(
+    `SELECT sku_code FROM products
+      WHERE is_active AND LOWER(BTRIM(name)) = LOWER(BTRIM($1)) AND ($2::uuid IS NULL OR id <> $2)
+      LIMIT 1`,
+    [name, excludeId],
+  );
+  if (rows[0]) {
+    throw new ApiError(409, 'DUPLICATE_NAME', `Nama "${name.trim()}" sudah dipakai barang ${rows[0].sku_code}. Gunakan nama lain.`, [{ field: 'name' }]);
+  }
+}
+
 export async function insertProduct(client, p) {
+  await assertNameAvailable(client, p.name);
   try {
     const { rows } = await client.query(
       `INSERT INTO products (sku_code, name, main_category, sub_category, size_label, variant_label, unit, selling_price, piecework_rate)
@@ -87,11 +105,14 @@ export async function insertProduct(client, p) {
 
 /** Ubah data produk (bukan kode & stok). Tarif borongan hanya boleh diubah role dengan izin rateEdit. */
 export async function updateProduct(client, id, changes, role) {
-  const { rows: cur } = await client.query('SELECT piecework_rate FROM products WHERE id = $1 AND is_active FOR UPDATE', [id]);
+  const { rows: cur } = await client.query('SELECT piecework_rate, name FROM products WHERE id = $1 AND is_active FOR UPDATE', [id]);
   if (!cur[0]) throw new ApiError(404, 'NOT_FOUND', 'Produk tidak ditemukan.');
   if (changes.piecework_rate !== undefined && changes.piecework_rate !== cur[0].piecework_rate && !canAccess(role, 'rateEdit')) {
     throw new ApiError(403, 'FORBIDDEN', 'Tarif borongan hanya bisa diubah oleh Owner & Manajer.');
   }
+  // Hanya dicek saat nama benar-benar diganti, supaya data lama yang terlanjur kembar tetap bisa diedit.
+  const sameName = (a, b) => a.trim().toLowerCase() === b.trim().toLowerCase();
+  if (changes.name !== undefined && !sameName(changes.name, cur[0].name)) await assertNameAvailable(client, changes.name, id);
   const fields = UPDATABLE.filter((k) => changes[k] !== undefined);
   if (fields.length === 0) throw new ApiError(400, 'VALIDATION_ERROR', 'Tidak ada data yang diubah.');
   const sets = fields.map((k, i) => `${k} = $${i + 2}`).join(', ');
@@ -116,13 +137,17 @@ export async function archiveProduct(id, { userId, reason }) {
 
 /** Pulihkan produk yang dihapus; jejak hapusnya dibersihkan, stok kembali seperti saat dihapus. */
 export async function restoreProduct(id) {
-  const { rows } = await query(
-    `UPDATE products SET is_active = TRUE, deleted_at = NULL, deleted_by = NULL, delete_reason = NULL
-      WHERE id = $1 AND NOT is_active RETURNING ${PRODUCT_COLUMNS}`,
-    [id],
-  );
-  if (!rows[0]) throw new ApiError(404, 'NOT_FOUND', 'Produk terhapus tidak ditemukan.');
-  return rows[0];
+  return withTransaction(async (client) => {
+    const { rows: cur } = await client.query('SELECT name FROM products WHERE id = $1 AND NOT is_active FOR UPDATE', [id]);
+    if (!cur[0]) throw new ApiError(404, 'NOT_FOUND', 'Produk terhapus tidak ditemukan.');
+    await assertNameAvailable(client, cur[0].name, id);
+    const { rows } = await client.query(
+      `UPDATE products SET is_active = TRUE, deleted_at = NULL, deleted_by = NULL, delete_reason = NULL
+        WHERE id = $1 RETURNING ${PRODUCT_COLUMNS}`,
+      [id],
+    );
+    return rows[0];
+  });
 }
 
 /** Riwayat hapus: produk arsip terbaru dulu, lengkap dengan nama penghapus. */
