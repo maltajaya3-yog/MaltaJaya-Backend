@@ -288,7 +288,11 @@ CREATE TABLE IF NOT EXISTS production_qc_records (
     stock_added_at  TIMESTAMPTZ,
     created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    CHECK (passed_qty + rework_qty + rejected_qty <= produced_qty)
+    -- QC per proses (migrasi 012): batch baru diperiksa di Cetak/Prodo/Cat/Rias/Plastik; batch lama = FALSE.
+    uses_stages     BOOLEAN NOT NULL DEFAULT TRUE,
+    completed_at    TIMESTAMPTZ,
+    CONSTRAINT production_qc_records_qty_check
+        CHECK (uses_stages OR passed_qty + rework_qty + rejected_qty <= produced_qty)
 );
 
 CREATE INDEX IF NOT EXISTS idx_production_qc_date_status
@@ -328,6 +332,37 @@ CREATE INDEX IF NOT EXISTS idx_production_qc_events_inspection_date
 
 CREATE INDEX IF NOT EXISTS idx_production_qc_events_batch_inspection_date
     ON production_qc_events (batch_id, operation_date DESC, created_at DESC, id DESC) WHERE event_type = 'inspection';
+
+-- QC per proses: hasil pemeriksaan & perbaikan per proses (dan per perajin untuk Cetak/Prodo/Cat). Lihat migrasi 012.
+CREATE TABLE IF NOT EXISTS production_stage_events (
+    id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    batch_id        UUID NOT NULL REFERENCES production_qc_records(id) ON DELETE RESTRICT,
+    -- Satu kali simpan (form QC / perbaikan) = satu request_id, bisa berisi beberapa baris (proses & perajin).
+    request_id      UUID NOT NULL,
+    event_type      VARCHAR(20) NOT NULL CHECK (event_type IN ('inspection', 'rework_completed')),
+    stage           VARCHAR(10) NOT NULL CHECK (stage IN ('cetak', 'prodo', 'cat', 'rias', 'plastik')),
+    employee_id     UUID REFERENCES employees(id) ON DELETE RESTRICT,
+    passed_qty      INTEGER NOT NULL DEFAULT 0 CHECK (passed_qty >= 0),
+    rework_qty      INTEGER NOT NULL DEFAULT 0 CHECK (rework_qty >= 0),
+    repaired_qty    INTEGER NOT NULL DEFAULT 0 CHECK (repaired_qty >= 0),
+    actor_id        UUID NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+    operation_date  DATE NOT NULL,
+    notes           VARCHAR(500),
+    created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    CHECK (
+        (event_type = 'inspection' AND repaired_qty = 0 AND passed_qty + rework_qty > 0)
+        OR (event_type = 'rework_completed' AND repaired_qty > 0 AND passed_qty = 0 AND rework_qty = 0)
+    ),
+    -- Pemeriksaan Cetak/Prodo/Cat wajib menyebut perajin (dasar gaji borongan); Rias/Plastik tanpa nama.
+    CHECK (event_type = 'rework_completed' OR (stage IN ('cetak', 'prodo', 'cat')) = (employee_id IS NOT NULL))
+);
+
+CREATE INDEX IF NOT EXISTS idx_production_stage_events_batch
+    ON production_stage_events (batch_id, stage);
+CREATE INDEX IF NOT EXISTS idx_production_stage_events_request
+    ON production_stage_events (batch_id, request_id);
+CREATE INDEX IF NOT EXISTS idx_production_stage_events_payroll
+    ON production_stage_events (operation_date, employee_id) WHERE event_type = 'inspection' AND passed_qty > 0;
 
 -- 10. Absensi Harian Karyawan (M = Masuk, L = Lembur jam, T = Telat menit, P = Premi)
 CREATE TABLE IF NOT EXISTS daily_attendances (

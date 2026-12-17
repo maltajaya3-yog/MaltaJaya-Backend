@@ -3,9 +3,10 @@ import { query, withTransaction } from '../../db.js';
 import { ApiError } from '../../utils/http.js';
 import { applyMovement, lockProduct } from '../stock/stock.service.js';
 import { lockOpenRequirement } from '../productionRequirements/productionRequirements.service.js';
+import { STAGES } from './productionStages.service.js';
 
 const BATCH_COLUMNS = `b.id, b.batch_code, b.product_id, b.employee_id, b.requirement_id, b.production_date::text AS production_date,
-  b.produced_qty, b.passed_qty, b.rework_qty, b.rejected_qty`;
+  b.produced_qty, b.passed_qty, b.rework_qty, b.rejected_qty, b.uses_stages, b.completed_at`;
 const BATCH_DETAILS = `p.sku_code AS product_sku, p.name AS product_name, p.size_label AS product_size,
   w.full_name AS employee_name, rq.requirement_code`;
 const BATCH_JOINS = `JOIN products p ON p.id = b.product_id LEFT JOIN employees w ON w.id = b.employee_id
@@ -13,7 +14,23 @@ const BATCH_JOINS = `JOIN products p ON p.id = b.product_id LEFT JOIN employees 
 const EVENT_COLUMNS = `e.id, e.batch_id, e.request_id, e.event_type, e.actor_id, e.operation_date::text AS operation_date,
   e.passed_qty, e.rework_qty, e.rejected_qty, e.repaired_qty, e.notes, e.created_at`;
 
-function toBatch(batch) {
+// Ringkasan per proses untuk daftar batch (hanya batch per proses): [{ stage, passed, rework }].
+const STAGE_TOTALS = `(SELECT COALESCE(JSONB_AGG(JSONB_BUILD_OBJECT('stage', s.stage, 'passed', s.passed, 'rework', s.rework)), '[]')
+    FROM (SELECT e.stage, SUM(e.passed_qty)::int AS passed, (SUM(e.rework_qty) - SUM(e.repaired_qty))::int AS rework
+            FROM production_stage_events e WHERE e.batch_id = b.id GROUP BY e.stage) s) AS stage_totals`;
+
+function toBatch({ stage_totals: stageTotals, ...batch }) {
+  if (batch.uses_stages) {
+    // Batch per proses: menunggu QC selama ada proses yang belum lolos penuh dan tidak sedang diperbaiki.
+    const totals = Object.fromEntries(STAGES.map((s) => [s, { passed: 0, rework: 0 }]));
+    for (const t of stageTotals ?? []) totals[t.stage] = { passed: t.passed, rework: t.rework };
+    const stages = STAGES.map((stage) => ({ stage, passed_qty: totals[stage].passed, rework_qty: totals[stage].rework }));
+    const pending = stages.reduce((sum, s) => sum + Math.max(0, batch.produced_qty - s.passed_qty - s.rework_qty), 0);
+    let status = 'pending';
+    if (batch.completed_at) status = 'passed';
+    else if (pending === 0 && batch.rework_qty > 0) status = 'rework';
+    return { ...batch, stages, pending_qc_qty: pending, qc_status: status };
+  }
   const pending = batch.produced_qty - batch.passed_qty - batch.rework_qty - batch.rejected_qty;
   let status = 'rejected';
   if (pending > 0) status = 'pending';
@@ -23,11 +40,13 @@ function toBatch(batch) {
 }
 
 export async function listBatches({ queue, page, limit }) {
+  // Batch per proses tetap di antrean QC sampai kelima proses lolos penuh (completed_at terisi).
   const where = `WHERE $1::text IS NULL
-    OR ($1 = 'pending' AND b.produced_qty > b.passed_qty + b.rework_qty + b.rejected_qty)
+    OR ($1 = 'pending' AND ((NOT b.uses_stages AND b.produced_qty > b.passed_qty + b.rework_qty + b.rejected_qty)
+                            OR (b.uses_stages AND b.completed_at IS NULL)))
     OR ($1 = 'rework' AND b.rework_qty > 0)`;
   const [data, count] = await Promise.all([
-    query(`SELECT ${BATCH_COLUMNS}, ${BATCH_DETAILS} FROM production_qc_records b ${BATCH_JOINS} ${where}
+    query(`SELECT ${BATCH_COLUMNS}, ${BATCH_DETAILS}, ${STAGE_TOTALS} FROM production_qc_records b ${BATCH_JOINS} ${where}
            ORDER BY b.production_date DESC, b.created_at DESC, b.id DESC LIMIT $2 OFFSET $3`,
     [queue, limit, (page - 1) * limit]),
     query(`SELECT COUNT(*) AS total FROM production_qc_records b ${where}`, [queue]),
@@ -105,6 +124,18 @@ const ACTIVITY_SQL = `
       FROM production_qc_events e
       JOIN production_qc_records b ON b.id = e.batch_id
       LEFT JOIN employees w ON w.id = b.employee_id
+    UNION ALL
+    -- QC per proses: satu baris per proses/perajin; catatan diawali nama proses.
+    SELECT e.id::text, 'batch', CASE e.event_type WHEN 'inspection' THEN 'qc_diperiksa' ELSE 'perbaikan_selesai' END,
+           e.created_at, b.batch_code, NULL, b.product_id,
+           CASE e.event_type WHEN 'inspection' THEN e.passed_qty + e.rework_qty ELSE e.repaired_qty END,
+           CASE e.event_type WHEN 'inspection' THEN e.passed_qty END,
+           CASE e.event_type WHEN 'inspection' THEN e.rework_qty END,
+           CASE e.event_type WHEN 'inspection' THEN 0 END,
+           w.full_name, e.actor_id, INITCAP(e.stage) || COALESCE(' · ' || e.notes, '')
+      FROM production_stage_events e
+      JOIN production_qc_records b ON b.id = e.batch_id
+      LEFT JOIN employees w ON w.id = e.employee_id
   )`;
 const ACTIVITY_WHERE = `WHERE ($1::text IS NULL OR a.kind = $1) AND ($6::text IS NULL OR a.grp = $6)
   AND ($2::date IS NULL OR (a.at AT TIME ZONE 'Asia/Jakarta')::date >= $2)
@@ -131,7 +162,7 @@ export async function listActivity({ group, kind, from, to, page, limit }) {
 export async function listArtisans({ page, limit }) {
   const where = "WHERE is_active AND employment_type = 'borongan'";
   const [data, count] = await Promise.all([
-    query(`SELECT id, employee_code, full_name FROM employees ${where}
+    query(`SELECT id, employee_code, full_name, team_group FROM employees ${where}
            ORDER BY full_name, id LIMIT $1 OFFSET $2`, [limit, (page - 1) * limit]),
     query(`SELECT COUNT(*) AS total FROM employees ${where}`),
   ]);
@@ -191,6 +222,9 @@ async function recordAction(batchId, eventType, input, userId) {
        WHERE b.id = $1 FOR UPDATE OF b`, [batchId],
     );
     if (!row) throw new ApiError(404, 'NOT_FOUND', 'Batch produksi tidak ditemukan.');
+    if (row.uses_stages) {
+      throw new ApiError(409, 'STAGE_BATCH', 'Batch ini diperiksa per proses (Cetak, Prodo, Cat, Rias, Plastik).');
+    }
 
     const { rows: [existing] } = await client.query(
       `SELECT ${EVENT_COLUMNS}, e.request_fingerprint, e.batch_snapshot FROM production_qc_events e

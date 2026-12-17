@@ -65,7 +65,8 @@ export async function getSummary({ months, topLimit }) {
            (SELECT COUNT(*) FROM products
              WHERE is_active AND deleted_at IS NULL AND current_stock = 0)::int AS out_of_stock_products,
            (SELECT COUNT(*) FROM production_qc_records
-             WHERE produced_qty > passed_qty + rework_qty + rejected_qty)::int AS qc_pending_batches,
+             WHERE (NOT uses_stages AND produced_qty > passed_qty + rework_qty + rejected_qty)
+                OR (uses_stages AND completed_at IS NULL))::int AS qc_pending_batches,
            (SELECT COUNT(*) FROM production_requirements r
              WHERE r.cancelled_at IS NULL
                AND COALESCE((SELECT SUM(passed_qty) FROM production_qc_records b WHERE b.requirement_id = r.id), 0) < r.requested_qty

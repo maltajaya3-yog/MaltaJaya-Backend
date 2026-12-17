@@ -14,12 +14,22 @@ import {
   listBatchEvents,
   listInspections,
 } from './productionQc.service.js';
+import {
+  completeStageRework,
+  getBatchStages,
+  inspectStages,
+  listCompletedStageBatches,
+  listStageRework,
+  STAGES,
+} from './productionStages.service.js';
 
 const router = Router();
 // Pencatatan batch & perbaikan oleh Produksi, Owner & Manajer juga boleh (permintaan PIC). ACC QC tetap oleh QC.
 const canRecordProduction = requireRole(ROLES.PRODUKSI, ROLES.OWNER_MANAGER);
 const canViewInspections = requireRole(ROLES.QC, ROLES.OWNER_MANAGER);
 const canInspect = requireRole(ROLES.QC);
+// QC memilih perajin per proses, jadi QC juga boleh membaca daftar perajin borongan.
+const canListArtisans = requireRole(ROLES.PRODUKSI, ROLES.OWNER_MANAGER, ROLES.QC);
 // Riwayat aktivitas tampil di menu Produksi (Owner & Manajer, Inventory, Produksi).
 const canViewActivity = requireRole(ROLES.OWNER_MANAGER, ROLES.INVENTORY, ROLES.PRODUKSI);
 const uuid = Joi.string().guid().lowercase();
@@ -63,6 +73,22 @@ const inspectionSchema = Joi.object({
   rejected_qty: quantity.required(),
 });
 const reworkSchema = Joi.object({ ...actionFields, repaired_qty: quantity.min(1).required() });
+const stageInspectSchema = Joi.object({
+  ...actionFields,
+  entries: Joi.array().min(1).max(100).items(Joi.object({
+    stage: Joi.string().valid(...STAGES).required().label('Proses'),
+    employee_id: uuid.allow(null).default(null),
+    passed_qty: quantity.default(0),
+    rework_qty: quantity.default(0),
+    notes: Joi.string().trim().max(500).allow('', null).default(null).label('Catatan perbaikan'),
+  })).required().label('Hasil per proses'),
+});
+const stageReworkSchema = Joi.object({
+  ...actionFields,
+  stage: Joi.string().valid(...STAGES).required().label('Proses'),
+  repaired_qty: quantity.min(1).required(),
+});
+const completedListSchema = Joi.object({ ...pagination, from: date.label('Tanggal awal'), to: date.label('Tanggal akhir') });
 const ACTIVITY_KINDS = ['kebutuhan_diajukan', 'kebutuhan_dibatalkan', 'batch_dicatat', 'qc_diperiksa', 'perbaikan_selesai'];
 const activityListSchema = Joi.object({
   ...pagination,
@@ -83,9 +109,20 @@ router.post('/', canRecordProduction, asyncHandler(async (req, res) => {
   return ok(res, batch, { status: 201, message: 'Batch produksi dicatat' });
 }));
 
-router.get('/artisans', canRecordProduction, asyncHandler(async (req, res) => {
+router.get('/artisans', canListArtisans, asyncHandler(async (req, res) => {
   const filters = validate(Joi.object(pagination), req.query);
   const { items, total } = await listArtisans(filters);
+  return ok(res, items, { meta: pageMeta(filters, total) });
+}));
+
+router.get('/stage-rework', canRecordProduction, asyncHandler(async (req, res) => ok(res, await listStageRework())));
+
+router.get('/completed', canViewInspections, asyncHandler(async (req, res) => {
+  const filters = validate(completedListSchema, req.query);
+  if (filters.from && filters.to && filters.from > filters.to) {
+    throw new ApiError(400, 'VALIDATION_ERROR', 'Tanggal awal tidak boleh setelah tanggal akhir.', [{ field: 'from' }]);
+  }
+  const { items, total } = await listCompletedStageBatches(filters);
   return ok(res, items, { meta: pageMeta(filters, total) });
 }));
 
@@ -109,6 +146,20 @@ router.get('/inspections', canViewInspections, asyncHandler(async (req, res) => 
 
 router.get('/:id/events', canViewInspections, asyncHandler(async (req, res) =>
   ok(res, await listBatchEvents(requireUuid(req.params.id, 'Batch produksi')))));
+
+router.get('/:id/stages', requireRole(...ALL_ROLES), asyncHandler(async (req, res) =>
+  ok(res, await getBatchStages(requireUuid(req.params.id, 'Batch produksi')))));
+
+router.post('/:id/stages/inspect', canInspect, asyncHandler(async (req, res) => {
+  const id = requireUuid(req.params.id, 'Batch produksi');
+  return ok(res, await inspectStages(id, validate(stageInspectSchema, req.body), req.user.id), { message: 'Hasil QC per proses dicatat' });
+}));
+
+router.post('/:id/stages/rework-complete', canRecordProduction, asyncHandler(async (req, res) => {
+  const id = requireUuid(req.params.id, 'Batch produksi');
+  return ok(res, await completeStageRework(id, validate(stageReworkSchema, req.body), req.user.id),
+    { message: 'Unit perbaikan kembali ke antrean QC' });
+}));
 
 router.patch('/:id/inspect', canInspect, asyncHandler(async (req, res) => {
   const id = requireUuid(req.params.id, 'Batch produksi');

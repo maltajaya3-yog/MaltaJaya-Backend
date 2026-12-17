@@ -59,9 +59,12 @@ async function typeChangeBlocker(client, id) {
                  AND ${UNPAID_DATE('a.attendance_date')}) AS attendance,
        EXISTS (SELECT 1 FROM production_qc_records b WHERE b.employee_id = $1
                  AND (b.produced_qty - b.passed_qty - b.rework_qty - b.rejected_qty > 0 OR b.rework_qty > 0)) AS open_batch,
-       EXISTS (SELECT 1 FROM production_qc_events q JOIN production_qc_records b ON b.id = q.batch_id
+       (EXISTS (SELECT 1 FROM production_qc_events q JOIN production_qc_records b ON b.id = q.batch_id
                 WHERE b.employee_id = $1 AND q.event_type = 'inspection' AND q.passed_qty > 0
-                  AND ${UNPAID_DATE('q.operation_date')}) AS piecework,
+                  AND ${UNPAID_DATE('q.operation_date')})
+        OR EXISTS (SELECT 1 FROM production_stage_events s
+                WHERE s.employee_id = $1 AND s.event_type = 'inspection' AND s.passed_qty > 0
+                  AND ${UNPAID_DATE('s.operation_date')})) AS piecework,
        EXISTS (SELECT 1 FROM payroll_items i JOIN payroll_periods pp ON pp.id = i.payroll_period_id
                 WHERE i.employee_id = $1 AND pp.status <> 'paid') AS open_slip`,
     [id],
