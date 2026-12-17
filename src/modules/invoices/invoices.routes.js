@@ -4,7 +4,7 @@ import { query } from '../../db.js';
 import { requireRole } from '../../middleware/auth.js';
 import { ApiError, asyncHandler, ok, pageMeta } from '../../utils/http.js';
 import { requireUuid, validate } from '../../utils/validate.js';
-import { createInvoice, getInvoice, listInvoices } from './invoices.service.js';
+import { createInvoice, getInvoice, listInvoices, setInvoiceShipping } from './invoices.service.js';
 import { customerLedgerHandlers } from '../receivables/receivables.routes.js';
 
 const canUseInvoices = requireRole('owner_manager', 'inventory');
@@ -44,6 +44,11 @@ const createSchema = Joi.object({
   then: Joi.object({ customer_id: uuid.required(), buyer_name: Joi.forbidden() }),
 });
 
+const shippingSchema = Joi.object({
+  shipping_cost: Joi.number().integer().min(0).max(1_000_000_000).required(),
+  buyer_type: Joi.string().valid('perorangan', 'gereja'),
+});
+
 const customerList = Joi.object({ ...pagination, search: text(100), type: Joi.string().valid('toko', 'gereja', 'perorangan', 'lainnya') });
 const customerCreate = Joi.object({
   customer_code: text(32).uppercase().required(),
@@ -69,6 +74,11 @@ invoiceRoutes.get('/:id', canUseInvoices, asyncHandler(async (req, res) => {
 invoiceRoutes.post('/', canUseInvoices, asyncHandler(async (req, res) => {
   const { invoice, reused } = await createInvoice(validate(createSchema, req.body), req.user);
   return ok(res, invoice, { status: reused ? 200 : 201, message: 'Nota disimpan' });
+}));
+
+invoiceRoutes.put('/:id/shipping', canUseInvoices, asyncHandler(async (req, res) => {
+  const invoice = await setInvoiceShipping(requireUuid(req.params.id, 'Nota'), validate(shippingSchema, req.body), req.user);
+  return ok(res, invoice, { message: 'Ongkir dicatat' });
 }));
 
 customerRoutes.get('/', canUseInvoices, asyncHandler(async (req, res) => {

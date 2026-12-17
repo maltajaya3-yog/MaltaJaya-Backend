@@ -194,3 +194,67 @@ export async function createInvoice(input, user) {
     return { invoice: await readInvoice(client, id, user.role), reused: false };
   });
 }
+
+/**
+ * Catat/ubah ongkir setelah barang dikirim. Ongkir selalu ditagihkan lewat piutang pelanggan
+ * (pembeli umum didaftarkan otomatis). Tidak boleh di bawah jumlah yang sudah dibayar lewat piutang.
+ */
+export async function setInvoiceShipping(id, { shipping_cost: cost, buyer_type }, user) {
+  return withTransaction(async (client) => {
+    const { rows: [inv] } = await client.query(
+      `SELECT i.*, COALESCE(paid.amount, 0)::bigint AS paid_amount
+       FROM sales_invoices i ${invoicePaymentTotalsJoin}
+       WHERE i.id = $1 AND i.status = 'confirmed' FOR UPDATE OF i`, [id],
+    );
+    if (!inv) throw new ApiError(404, 'NOT_FOUND', 'Nota tidak ditemukan.');
+    if (inv.shipping_cost > 0 && !inv.shipping_on_account) {
+      throw new ApiError(409, 'SHIPPING_PRINTED', 'Ongkir nota ini sudah tercetak di nota sehingga tidak bisa diubah.');
+    }
+    const tempo = inv.payment_type === 'tempo';
+    const receivable = tempo ? inv.subtotal + cost : cost;
+    if (receivable < Number(inv.paid_amount)) {
+      throw new ApiError(422, 'BELOW_PAID', `Ongkir tidak boleh membuat tagihan di bawah yang sudah dibayar (Rp${Number(inv.paid_amount).toLocaleString('id-ID')}).`);
+    }
+
+    let customerId = inv.customer_id;
+    let customerCode = inv.buyer_code_snapshot;
+    let termDays = null;
+    if (cost > 0 && !customerId) {
+      const buyer = await findOrCreateBuyer(client, inv.buyer_name_snapshot, buyer_type ?? 'perorangan');
+      customerId = buyer.id;
+      customerCode = buyer.customer_code;
+      termDays = buyer.default_term_days;
+    } else if (cost > 0 && !tempo && !inv.due_date) {
+      ({ rows: [{ default_term_days: termDays }] } = await client.query('SELECT default_term_days FROM customers WHERE id = $1', [customerId]));
+    }
+    // Nota tunai: jatuh tempo ongkir dihitung dari hari ongkir dicatat.
+    const dueDate = tempo ? inv.due_date : cost > 0 ? (inv.due_date ?? null) : null;
+    await client.query(
+      `UPDATE sales_invoices SET customer_id = $2, buyer_code_snapshot = $3, shipping_cost = $4,
+         total_amount = subtotal + $4, shipping_on_account = $5,
+         due_date = CASE WHEN $6::date IS NOT NULL THEN $6::date
+                         WHEN $7::int IS NOT NULL THEN ${jakartaTodaySql} + $7::int ELSE NULL END
+       WHERE id = $1`,
+      [id, customerId, customerCode, cost, cost > 0, dueDate, termDays],
+    );
+
+    const { rows: [entry] } = await client.query(
+      `SELECT id FROM receivable_entries WHERE invoice_id = $1 AND entry_type = 'ongkir' ORDER BY created_at LIMIT 1`, [id],
+    );
+    if (cost > 0 && entry) {
+      await client.query(
+        `UPDATE receivable_entries r SET debit = $2, customer_id = i.customer_id, due_date = i.due_date
+         FROM sales_invoices i WHERE r.id = $1 AND i.id = r.invoice_id`, [entry.id, cost],
+      );
+    } else if (cost > 0) {
+      await client.query(
+        `INSERT INTO receivable_entries (customer_id, invoice_id, entry_date, due_date, entry_type, description, debit, created_by)
+         SELECT customer_id, id, ${jakartaTodaySql}, due_date, 'ongkir', $2, $3, $4 FROM sales_invoices WHERE id = $1`,
+        [id, `Ongkir nota ${inv.invoice_number}`, cost, user.id],
+      );
+    } else if (entry) {
+      await client.query('DELETE FROM receivable_entries WHERE id = $1', [entry.id]);
+    }
+    return readInvoice(client, id, user.role);
+  });
+}
