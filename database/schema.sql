@@ -26,13 +26,13 @@ $$ LANGUAGE plpgsql;
 -- DOMAIN 1: KEPEGAWAIAN, AUTENTIKASI & HAK AKSES (T03, T09)
 -- =============================================================================
 
--- 1. Master Karyawan (Harian, Borongan, Prodo) - terpisah dari akun login
+-- 1. Master Karyawan (Harian: Rias/Plastik, Borongan: Cetak/Prodo/Cat di team_group) - terpisah dari akun login
 CREATE TABLE IF NOT EXISTS employees (
     id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     employee_code   VARCHAR(32) NOT NULL UNIQUE,
     full_name       VARCHAR(120) NOT NULL,
     alias_name      VARCHAR(120),
-    employment_type VARCHAR(20) NOT NULL CHECK (employment_type IN ('harian', 'borongan', 'prodo')),
+    employment_type VARCHAR(20) NOT NULL CHECK (employment_type IN ('harian', 'borongan')),
     team_group      VARCHAR(50),
     daily_rate      BIGINT NOT NULL DEFAULT 0 CHECK (daily_rate >= 0),
     hourly_rate     BIGINT NOT NULL DEFAULT 0 CHECK (hourly_rate >= 0),
@@ -172,6 +172,8 @@ CREATE TABLE IF NOT EXISTS sales_invoices (
     subtotal          BIGINT NOT NULL DEFAULT 0 CHECK (subtotal >= 0),
     shipping_cost     BIGINT NOT NULL DEFAULT 0 CHECK (shipping_cost >= 0),
     shipping_courier  VARCHAR(100),
+    -- TRUE = ongkir ditagihkan lewat piutang toko (tidak dicetak di nota), juga untuk nota tunai.
+    shipping_on_account BOOLEAN NOT NULL DEFAULT FALSE,
     total_amount      BIGINT NOT NULL DEFAULT 0 CHECK (total_amount >= 0),
     status            VARCHAR(20) NOT NULL DEFAULT 'confirmed'
                       CHECK (status IN ('draft', 'confirmed', 'void')),
@@ -184,7 +186,9 @@ CREATE TABLE IF NOT EXISTS sales_invoices (
     void_reason       TEXT,
     created_at        TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at        TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    CHECK (total_amount = subtotal + shipping_cost)
+    CHECK (total_amount = subtotal + shipping_cost),
+    CONSTRAINT sales_invoices_shipping_on_account_check
+        CHECK (NOT shipping_on_account OR (customer_id IS NOT NULL AND shipping_cost > 0))
 );
 
 CREATE INDEX IF NOT EXISTS idx_sales_invoices_customer_date
@@ -288,7 +292,11 @@ CREATE TABLE IF NOT EXISTS production_qc_records (
     stock_added_at  TIMESTAMPTZ,
     created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    CHECK (passed_qty + rework_qty + rejected_qty <= produced_qty)
+    -- QC per proses (migrasi 012): batch baru diperiksa di Cetak/Prodo/Cat/Rias/Plastik; batch lama = FALSE.
+    uses_stages     BOOLEAN NOT NULL DEFAULT TRUE,
+    completed_at    TIMESTAMPTZ,
+    CONSTRAINT production_qc_records_qty_check
+        CHECK (uses_stages OR passed_qty + rework_qty + rejected_qty <= produced_qty)
 );
 
 CREATE INDEX IF NOT EXISTS idx_production_qc_date_status
@@ -328,6 +336,37 @@ CREATE INDEX IF NOT EXISTS idx_production_qc_events_inspection_date
 
 CREATE INDEX IF NOT EXISTS idx_production_qc_events_batch_inspection_date
     ON production_qc_events (batch_id, operation_date DESC, created_at DESC, id DESC) WHERE event_type = 'inspection';
+
+-- QC per proses: hasil pemeriksaan & perbaikan per proses (dan per perajin untuk Cetak/Prodo/Cat). Lihat migrasi 012.
+CREATE TABLE IF NOT EXISTS production_stage_events (
+    id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    batch_id        UUID NOT NULL REFERENCES production_qc_records(id) ON DELETE RESTRICT,
+    -- Satu kali simpan (form QC / perbaikan) = satu request_id, bisa berisi beberapa baris (proses & perajin).
+    request_id      UUID NOT NULL,
+    event_type      VARCHAR(20) NOT NULL CHECK (event_type IN ('inspection', 'rework_completed')),
+    stage           VARCHAR(10) NOT NULL CHECK (stage IN ('cetak', 'prodo', 'cat', 'rias', 'plastik')),
+    employee_id     UUID REFERENCES employees(id) ON DELETE RESTRICT,
+    passed_qty      INTEGER NOT NULL DEFAULT 0 CHECK (passed_qty >= 0),
+    rework_qty      INTEGER NOT NULL DEFAULT 0 CHECK (rework_qty >= 0),
+    repaired_qty    INTEGER NOT NULL DEFAULT 0 CHECK (repaired_qty >= 0),
+    actor_id        UUID NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+    operation_date  DATE NOT NULL,
+    notes           VARCHAR(500),
+    created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    CHECK (
+        (event_type = 'inspection' AND repaired_qty = 0 AND passed_qty + rework_qty > 0)
+        OR (event_type = 'rework_completed' AND repaired_qty > 0 AND passed_qty = 0 AND rework_qty = 0)
+    ),
+    -- Pemeriksaan Cetak/Prodo/Cat wajib menyebut perajin (dasar gaji borongan); Rias/Plastik tanpa nama.
+    CHECK (event_type = 'rework_completed' OR (stage IN ('cetak', 'prodo', 'cat')) = (employee_id IS NOT NULL))
+);
+
+CREATE INDEX IF NOT EXISTS idx_production_stage_events_batch
+    ON production_stage_events (batch_id, stage);
+CREATE INDEX IF NOT EXISTS idx_production_stage_events_request
+    ON production_stage_events (batch_id, request_id);
+CREATE INDEX IF NOT EXISTS idx_production_stage_events_payroll
+    ON production_stage_events (operation_date, employee_id) WHERE event_type = 'inspection' AND passed_qty > 0;
 
 -- 10. Absensi Harian Karyawan (M = Masuk, L = Lembur jam, T = Telat menit, P = Premi)
 CREATE TABLE IF NOT EXISTS daily_attendances (
@@ -390,6 +429,18 @@ CREATE TABLE IF NOT EXISTS payroll_items (
     UNIQUE (payroll_period_id, employee_id)
 );
 
+-- 13a. Kategori kas buatan pengguna (kode 'kat_...'), di luar kategori bawaan.
+CREATE TABLE IF NOT EXISTS cash_categories (
+    code        VARCHAR(40) PRIMARY KEY CHECK (code ~ '^kat_[a-z0-9]+$'),
+    direction   VARCHAR(10) NOT NULL CHECK (direction IN ('in', 'out')),
+    label       VARCHAR(60) NOT NULL CHECK (BTRIM(label) <> ''),
+    created_by  UUID REFERENCES users(id) ON DELETE SET NULL,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS uq_cash_categories_label
+    ON cash_categories (direction, LOWER(BTRIM(label)));
+
 -- 13. Transaksi Kas Bulanan (Pemasukan & Pengeluaran)
 CREATE TABLE IF NOT EXISTS cash_transactions (
     id               UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -406,7 +457,7 @@ CREATE TABLE IF NOT EXISTS cash_transactions (
                          'operasional',
                          'paket_cod',
                          'lainnya'
-                     )),
+                     ) OR category ~ '^kat_[a-z0-9]+$'),
     description      VARCHAR(255) NOT NULL,
     amount           BIGINT NOT NULL CHECK (amount > 0),
     reference_type   VARCHAR(30) CHECK (reference_type IN ('invoice', 'receivable', 'payroll', 'manual')),
@@ -583,5 +634,44 @@ CREATE TRIGGER trg_production_qc_updated_at
 DROP TRIGGER IF EXISTS trg_payroll_periods_updated_at ON payroll_periods;
 CREATE TRIGGER trg_payroll_periods_updated_at
     BEFORE UPDATE ON payroll_periods FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+
+-- =============================================================================
+-- ARSIP (soft delete) + pengaturan aplikasi (migrasi 015)
+-- =============================================================================
+-- Arsip (soft delete) untuk pelanggan, batch produksi, draf payroll, dan karyawan.
+-- Data yang diarsipkan disembunyikan dari menu, bisa dipulihkan dari halaman Arsip, dan dihapus permanen
+-- otomatis setelah masa simpan (app_settings.archive_retention_days) bila tidak punya riwayat transaksi.
+ALTER TABLE customers ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ;
+ALTER TABLE customers ADD COLUMN IF NOT EXISTS deleted_by UUID REFERENCES users(id) ON DELETE SET NULL;
+ALTER TABLE customers ADD COLUMN IF NOT EXISTS delete_reason TEXT;
+
+ALTER TABLE production_qc_records ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ;
+ALTER TABLE production_qc_records ADD COLUMN IF NOT EXISTS deleted_by UUID REFERENCES users(id) ON DELETE SET NULL;
+ALTER TABLE production_qc_records ADD COLUMN IF NOT EXISTS delete_reason TEXT;
+
+ALTER TABLE payroll_periods ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ;
+ALTER TABLE payroll_periods ADD COLUMN IF NOT EXISTS deleted_by UUID REFERENCES users(id) ON DELETE SET NULL;
+ALTER TABLE payroll_periods ADD COLUMN IF NOT EXISTS delete_reason TEXT;
+
+ALTER TABLE employees ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ;
+ALTER TABLE employees ADD COLUMN IF NOT EXISTS deleted_by UUID REFERENCES users(id) ON DELETE SET NULL;
+ALTER TABLE employees ADD COLUMN IF NOT EXISTS delete_reason TEXT;
+
+CREATE INDEX IF NOT EXISTS idx_customers_deleted_at ON customers (deleted_at) WHERE deleted_at IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_production_qc_records_deleted_at ON production_qc_records (deleted_at) WHERE deleted_at IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_payroll_periods_deleted_at ON payroll_periods (deleted_at) WHERE deleted_at IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_employees_deleted_at ON employees (deleted_at) WHERE deleted_at IS NOT NULL;
+
+-- Pengaturan aplikasi sederhana (kunci → nilai teks).
+CREATE TABLE IF NOT EXISTS app_settings (
+    key         VARCHAR(60) PRIMARY KEY,
+    value       TEXT NOT NULL,
+    updated_by  UUID REFERENCES users(id) ON DELETE SET NULL,
+    updated_at  TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+-- Masa simpan arsip dalam hari sebelum dihapus permanen otomatis; 0 = tidak pernah dihapus otomatis.
+INSERT INTO app_settings (key, value) VALUES ('archive_retention_days', '30')
+ON CONFLICT (key) DO NOTHING;
 
 COMMIT;

@@ -35,14 +35,22 @@ const payrollInputsSql = `
      WHERE a.attendance_date BETWEEN $1 AND $2
      GROUP BY e.id
     HAVING SUM(a.work_day_credit) > 0 OR BOOL_OR(a.overtime_hours > 0 OR a.late_minutes > 0 OR a.craft_bonus_eligible)
-  ), inspections AS (
-    SELECT b.employee_id, p.sku_code, p.piecework_rate, SUM(q.passed_qty) AS quantity,
-           JSONB_AGG(q.id ORDER BY q.operation_date, q.id) AS event_ids
-      FROM production_qc_events q
-      JOIN production_qc_records b ON b.id = q.batch_id
-      JOIN products p ON p.id = b.product_id
+  ), passed_units AS (
+    -- Batch lama: lolos QC × perajin batch.
+    SELECT b.employee_id, b.product_id, q.passed_qty, q.id, q.operation_date
+      FROM production_qc_events q JOIN production_qc_records b ON b.id = q.batch_id
      WHERE q.event_type = 'inspection' AND q.passed_qty > 0 AND q.operation_date BETWEEN $1 AND $2
-     GROUP BY b.employee_id, p.id
+    UNION ALL
+    -- Batch per proses: lolos Cetak/Prodo/Cat per perajin (tarif borongan produk yang sama untuk tiap proses).
+    SELECT s.employee_id, b.product_id, s.passed_qty, s.id, s.operation_date
+      FROM production_stage_events s JOIN production_qc_records b ON b.id = s.batch_id
+     WHERE s.event_type = 'inspection' AND s.passed_qty > 0 AND s.stage IN ('cetak', 'prodo', 'cat')
+       AND s.operation_date BETWEEN $1 AND $2
+  ), inspections AS (
+    SELECT u.employee_id, p.sku_code, p.piecework_rate, SUM(u.passed_qty) AS quantity,
+           JSONB_AGG(u.id ORDER BY u.operation_date, u.id) AS event_ids
+      FROM passed_units u JOIN products p ON p.id = u.product_id
+     GROUP BY u.employee_id, p.id
   ), piecework AS (
     SELECT q.employee_id, e.employee_code, e.employment_type, 'borongan' AS payroll_type,
            '0' AS days_worked, SUM(q.quantity)::bigint AS qc_passed_units,
@@ -67,7 +75,7 @@ const payrollInputsSql = `
          NULL
    WHERE EXISTS (
      SELECT 1 FROM production_qc_records b
-      WHERE COALESCE((b.qc_at AT TIME ZONE 'Asia/Jakarta')::date, b.production_date) BETWEEN $1 AND $2
+      WHERE NOT b.uses_stages AND COALESCE((b.qc_at AT TIME ZONE 'Asia/Jakarta')::date, b.production_date) BETWEEN $1 AND $2
         AND b.passed_qty > COALESCE((SELECT SUM(q.passed_qty) FROM production_qc_events q
                                     WHERE q.batch_id = b.id AND q.event_type = 'inspection'), 0)
    )`;
@@ -169,7 +177,7 @@ export async function setCashAdvance(periodId, itemId, amount) {
   return withTransaction(async (client) => {
     await lockPayrollInputs(client);
     const { rows: [period] } = await client.query(
-      'SELECT status FROM payroll_periods WHERE id = $1 FOR UPDATE', [periodId],
+      'SELECT status FROM payroll_periods WHERE id = $1 AND deleted_at IS NULL FOR UPDATE', [periodId],
     );
     if (!period) throw new ApiError(404, 'NOT_FOUND', 'Periode payroll tidak ditemukan.');
     if (period.status !== 'draft') {
@@ -209,7 +217,7 @@ export async function createPayrollDraft({ request_id, start_date, end_date }, u
     const { rows: [eligibility] } = await client.query(
       `SELECT
         $2::date < ${jakartaToday} AS closed,
-        EXISTS(SELECT 1 FROM payroll_periods WHERE start_date <= $2::date AND end_date >= $1::date) AS overlapping`,
+        EXISTS(SELECT 1 FROM payroll_periods WHERE deleted_at IS NULL AND start_date <= $2::date AND end_date >= $1::date) AS overlapping`,
       [start_date, end_date],
     );
     if (!eligibility.closed) throw new ApiError(409, 'INVALID_STATUS_TRANSITION', 'Pilih periode yang sudah berakhir.');
@@ -230,7 +238,7 @@ export async function recalculatePayrollDraft(id) {
   return withTransaction(async (client) => {
     await lockPayrollInputs(client);
     const { rows: [period] } = await client.query(
-      `SELECT ${periodFields} FROM payroll_periods WHERE id = $1 FOR UPDATE`, [id],
+      `SELECT ${periodFields} FROM payroll_periods WHERE id = $1 AND deleted_at IS NULL FOR UPDATE`, [id],
     );
     if (!period) throw new ApiError(404, 'NOT_FOUND', 'Periode payroll tidak ditemukan.');
     const { rows: [summary] } = await client.query(

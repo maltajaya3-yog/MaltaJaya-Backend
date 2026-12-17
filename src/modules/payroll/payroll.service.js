@@ -9,15 +9,19 @@ const cashFields = 'id, transaction_date::text, amount';
 
 export async function listPayrollPeriods() {
   const { rows } = await query(
-    `SELECT ${periodFields} FROM payroll_periods ORDER BY end_date DESC, start_date DESC, id`,
+    `SELECT p.id, p.period_name, p.start_date::text, p.end_date::text, p.status,
+            COUNT(i.id)::int AS worker_count, COALESCE(SUM(i.net_pay), 0)::bigint AS net_total
+       FROM payroll_periods p LEFT JOIN payroll_items i ON i.payroll_period_id = p.id
+      WHERE p.deleted_at IS NULL
+      GROUP BY p.id ORDER BY p.end_date DESC, p.start_date DESC, p.id`,
   );
-  return rows;
+  return rows.map((row) => ({ ...row, net_total: Number(row.net_total) }));
 }
 
 async function readPeriod(client, id, lock = false) {
   const { rows: [period] } = await client.query(
     `SELECT ${periodFields}, (${jakartaToday})::text AS today
-       FROM payroll_periods WHERE id = $1 ${lock ? 'FOR UPDATE' : ''}`, [id],
+       FROM payroll_periods WHERE id = $1 AND deleted_at IS NULL ${lock ? 'FOR UPDATE' : ''}`, [id],
   );
   if (!period) throw new ApiError(404, 'NOT_FOUND', 'Periode payroll tidak ditemukan.');
   return period;
@@ -27,7 +31,7 @@ async function readSlips(client, id, lock = false) {
   const { rows } = await client.query(
     `SELECT i.id, i.employee_id, i.payroll_type, i.net_pay, i.days_worked::text, i.qc_passed_units, i.source_details,
             i.base_pay, i.overtime_hours::text, i.overtime_pay, i.late_minutes, i.late_deduction, i.craft_bonus_days,
-            i.craft_bonus_pay, i.gross_pay, i.cash_advance_deduction, e.employee_code, e.full_name
+            i.craft_bonus_pay, i.gross_pay, i.cash_advance_deduction, e.employee_code, e.full_name, e.team_group
        FROM payroll_items i JOIN employees e ON e.id = i.employee_id
       WHERE i.payroll_period_id = $1 ORDER BY e.full_name, e.id ${lock ? 'FOR UPDATE OF i' : ''}`, [id],
   );

@@ -1,5 +1,5 @@
 import { query, withTransaction } from '../../db.js';
-import { invoiceOutstandingSql, invoicePaymentTotalsJoin, jakartaTodaySql } from '../invoices/invoiceBalances.js';
+import { invoiceHasReceivableSql, invoiceOutstandingSql, invoicePaymentTotalsJoin, jakartaTodaySql } from '../invoices/invoiceBalances.js';
 
 // Dasbor Owner & Manajer. Semua angka dihitung langsung dari tabel transaksi (nota, buku piutang,
 // kas, produk, produksi), tidak ada tabel ringkasan terpisah yang bisa basi.
@@ -7,7 +7,7 @@ import { invoiceOutstandingSql, invoicePaymentTotalsJoin, jakartaTodaySql } from
 // Nota tempo yang masih punya sisa tagihan (sama dengan proyeksi di modul piutang).
 const OPEN_TEMPO_SQL = `SELECT i.id, i.customer_id, i.due_date, (${invoiceOutstandingSql})::bigint AS outstanding
   FROM sales_invoices i ${invoicePaymentTotalsJoin}
-  WHERE i.status = 'confirmed' AND i.payment_type = 'tempo' AND ${invoiceOutstandingSql} > 0`;
+  WHERE i.status = 'confirmed' AND ${invoiceHasReceivableSql} AND ${invoiceOutstandingSql} > 0`;
 
 const monthStartSql = `DATE_TRUNC('month', ${jakartaTodaySql}::timestamp)::date`;
 
@@ -65,7 +65,8 @@ export async function getSummary({ months, topLimit }) {
            (SELECT COUNT(*) FROM products
              WHERE is_active AND deleted_at IS NULL AND current_stock = 0)::int AS out_of_stock_products,
            (SELECT COUNT(*) FROM production_qc_records
-             WHERE produced_qty > passed_qty + rework_qty + rejected_qty)::int AS qc_pending_batches,
+             WHERE deleted_at IS NULL AND ((NOT uses_stages AND produced_qty > passed_qty + rework_qty + rejected_qty)
+                OR (uses_stages AND completed_at IS NULL)))::int AS qc_pending_batches,
            (SELECT COUNT(*) FROM production_requirements r
              WHERE r.cancelled_at IS NULL
                AND COALESCE((SELECT SUM(passed_qty) FROM production_qc_records b WHERE b.requirement_id = r.id), 0) < r.requested_qty

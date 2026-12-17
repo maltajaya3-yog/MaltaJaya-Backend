@@ -27,7 +27,7 @@ const SELECT_SQL = `
     LEFT JOIN LATERAL (
       SELECT COUNT(*) AS batch_count, SUM(produced_qty) AS produced_qty, SUM(passed_qty) AS passed_qty,
              ARRAY_AGG(batch_code ORDER BY production_date, created_at) AS batch_codes
-        FROM production_qc_records WHERE requirement_id = r.id
+        FROM production_qc_records WHERE requirement_id = r.id AND deleted_at IS NULL
     ) b ON TRUE`;
 
 // "aktif" = masih perlu dikerjakan (menunggu atau diproses).
@@ -80,7 +80,7 @@ export async function cancelRequirement(id, reason, userId) {
     if (!row) throw new ApiError(404, 'NOT_FOUND', 'Kebutuhan produksi tidak ditemukan.');
     if (row.cancelled_at) throw new ApiError(409, 'INVALID_STATUS_TRANSITION', 'Kebutuhan produksi sudah dibatalkan.');
     const { rows: [{ count }] } = await client.query(
-      'SELECT COUNT(*)::int AS count FROM production_qc_records WHERE requirement_id = $1', [id],
+      'SELECT COUNT(*)::int AS count FROM production_qc_records WHERE requirement_id = $1 AND deleted_at IS NULL', [id],
     );
     if (count > 0) {
       throw new ApiError(409, 'INVALID_STATUS_TRANSITION', 'Kebutuhan yang sudah dikerjakan Produksi tidak bisa dibatalkan.');

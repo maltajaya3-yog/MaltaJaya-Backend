@@ -30,13 +30,13 @@ export async function recordInvoicePayment(input, userId) {
     }
 
     const { rows: [invoice] } = await client.query(
-      `SELECT customer_id, invoice_number, invoice_date::text, status, payment_type,
+      `SELECT customer_id, invoice_number, invoice_date::text, status, payment_type, shipping_on_account,
               (${jakartaTodaySql})::text AS today
          FROM sales_invoices WHERE id = $1 FOR UPDATE`, [invoice_id],
     );
     if (!invoice) throw new ApiError(404, 'NOT_FOUND', 'Nota tidak ditemukan.');
-    if (invoice.status !== 'confirmed' || invoice.payment_type !== 'tempo' || !invoice.customer_id) {
-      throw new ApiError(409, 'INVALID_STATUS_TRANSITION', 'Pembayaran hanya untuk nota tempo yang sudah dikonfirmasi.');
+    if (invoice.status !== 'confirmed' || !(invoice.payment_type === 'tempo' || invoice.shipping_on_account) || !invoice.customer_id) {
+      throw new ApiError(409, 'INVALID_STATUS_TRANSITION', 'Pembayaran hanya untuk nota tempo atau ongkir nota yang masuk piutang.');
     }
     if (entry_date < invoice.invoice_date || entry_date > invoice.today) {
       throw new ApiError(400, 'VALIDATION_ERROR', 'Tanggal pembayaran harus antara tanggal nota dan hari ini.',

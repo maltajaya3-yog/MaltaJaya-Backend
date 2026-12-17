@@ -1,5 +1,5 @@
 // Endpoint /production-requirements — kebutuhan produksi.
-// Inventory (dan Owner & Manajer) mengajukan; Produksi melihat lalu mengerjakannya lewat batch.
+// Inventory (dan Owner & Manajer) mengajukan; Produksi (atau Owner & Manajer) mengerjakannya lewat batch.
 
 import { Router } from 'express';
 import Joi from 'joi';

@@ -4,7 +4,7 @@ import { query } from '../../db.js';
 import { requireRole } from '../../middleware/auth.js';
 import { ApiError, asyncHandler, ok, pageMeta } from '../../utils/http.js';
 import { requireUuid, validate } from '../../utils/validate.js';
-import { createInvoice, getInvoice, listInvoices } from './invoices.service.js';
+import { createInvoice, getInvoice, listInvoices, setInvoiceShipping } from './invoices.service.js';
 import { customerLedgerHandlers } from '../receivables/receivables.routes.js';
 
 const canUseInvoices = requireRole('owner_manager', 'inventory');
@@ -25,6 +25,8 @@ const createSchema = Joi.object({
   request_id: uuid,
   customer_id: uuid,
   buyer_name: text(150),
+  // Jenis pembeli umum; dipakai saat pembeli didaftarkan otomatis karena notanya punya ongkir (piutang).
+  buyer_type: Joi.string().valid('perorangan', 'gereja').when('buyer_name', { is: Joi.exist(), then: Joi.optional(), otherwise: Joi.forbidden() }),
   invoice_date: Joi.string().pattern(/^\d{4}-\d{2}-\d{2}$/).required(),
   payment_type: Joi.string().valid('tunai', 'tempo').required(),
   term_days: Joi.number().integer().min(7).max(180).when('payment_type', {
@@ -42,7 +44,12 @@ const createSchema = Joi.object({
   then: Joi.object({ customer_id: uuid.required(), buyer_name: Joi.forbidden() }),
 });
 
-const customerList = Joi.object({ ...pagination, search: text(100) });
+const shippingSchema = Joi.object({
+  shipping_cost: Joi.number().integer().min(0).max(1_000_000_000).required(),
+  buyer_type: Joi.string().valid('perorangan', 'gereja'),
+});
+
+const customerList = Joi.object({ ...pagination, search: text(100), type: Joi.string().valid('toko', 'gereja', 'perorangan', 'lainnya') });
 const customerCreate = Joi.object({
   customer_code: text(32).uppercase().required(),
   name: text(150).required(),
@@ -69,15 +76,23 @@ invoiceRoutes.post('/', canUseInvoices, asyncHandler(async (req, res) => {
   return ok(res, invoice, { status: reused ? 200 : 201, message: 'Nota disimpan' });
 }));
 
+invoiceRoutes.put('/:id/shipping', canUseInvoices, asyncHandler(async (req, res) => {
+  const invoice = await setInvoiceShipping(requireUuid(req.params.id, 'Nota'), validate(shippingSchema, req.body), req.user);
+  return ok(res, invoice, { message: 'Ongkir dicatat' });
+}));
+
 customerRoutes.get('/', canUseInvoices, asyncHandler(async (req, res) => {
   const filters = validate(customerList, req.query);
   const search = filters.search ?? '';
-  const where = "WHERE is_active AND ($1 = '' OR customer_code ILIKE '%' || $1 || '%' OR name ILIKE '%' || $1 || '%')";
+  const type = filters.type ?? '';
+  // `typeParam` = nomor parameter jenis pelanggan ('' = semua jenis).
+  const where = (typeParam) => `WHERE is_active AND ($1 = '' OR customer_code ILIKE '%' || $1 || '%' OR name ILIKE '%' || $1 || '%')
+    AND (${typeParam} = '' OR customer_type = ${typeParam})`;
   const [data, count] = await Promise.all([
-    query(`SELECT id, customer_code, name, city, phone, default_term_days
-           FROM customers ${where} ORDER BY name, id LIMIT $2 OFFSET $3`,
-    [search, filters.limit, (filters.page - 1) * filters.limit]),
-    query(`SELECT count(*) AS total FROM customers ${where}`, [search]),
+    query(`SELECT id, customer_code, name, city, phone, default_term_days, customer_type
+           FROM customers ${where('$4')} ORDER BY name, id LIMIT $2 OFFSET $3`,
+    [search, filters.limit, (filters.page - 1) * filters.limit, type]),
+    query(`SELECT count(*) AS total FROM customers ${where('$2')}`, [search, type]),
   ]);
   return ok(res, data.rows, { meta: pageMeta(filters, count.rows[0].total) });
 }));

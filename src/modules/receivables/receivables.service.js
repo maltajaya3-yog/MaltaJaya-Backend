@@ -1,15 +1,16 @@
 import { query, withTransaction } from '../../db.js';
 import { ApiError } from '../../utils/http.js';
-import { invoiceOutstandingSql, invoicePaymentTotalsJoin, jakartaTodaySql } from '../invoices/invoiceBalances.js';
+import { invoiceHasReceivableSql, invoiceOutstandingSql, invoiceReceivableSql, invoicePaymentTotalsJoin, jakartaTodaySql } from '../invoices/invoiceBalances.js';
 
 const CUSTOMER_COLUMNS = 'c.id, c.customer_code, c.name, c.city, c.phone, c.default_term_days';
 const CUSTOMER_SCOPE = `FROM customers c
-  WHERE c.is_active OR EXISTS (SELECT 1 FROM receivable_entries r WHERE r.customer_id = c.id)`;
+  WHERE c.deleted_at IS NULL AND (c.is_active OR EXISTS (SELECT 1 FROM receivable_entries r WHERE r.customer_id = c.id))`;
 
 const OPEN_TEMPO_PROJECTION = `SELECT i.id, i.invoice_number, i.customer_id, i.invoice_date, i.due_date,
-    i.total_amount, (${invoiceOutstandingSql})::bigint AS outstanding
+    i.total_amount, i.payment_type, (${invoiceReceivableSql})::bigint AS receivable_amount,
+    (${invoiceOutstandingSql})::bigint AS outstanding
   FROM sales_invoices i ${invoicePaymentTotalsJoin}
-  WHERE i.status = 'confirmed' AND i.payment_type = 'tempo'
+  WHERE i.status = 'confirmed' AND ${invoiceHasReceivableSql}
     AND ${invoiceOutstandingSql} > 0`;
 
 const AGING_COLUMNS = `COUNT(*)::int AS open_invoice_count,
@@ -71,7 +72,7 @@ export async function getCustomerLedger(customerId) {
     );
     const { rows: openInvoices } = await client.query(
       `WITH open_tempo AS (${OPEN_TEMPO_PROJECTION} AND i.customer_id = $1)
-       SELECT id, invoice_number, invoice_date::text, due_date::text, total_amount, outstanding,
+       SELECT id, invoice_number, invoice_date::text, due_date::text, total_amount, payment_type, receivable_amount, outstanding,
               CASE WHEN due_date < ${jakartaTodaySql} THEN 'jatuh_tempo' ELSE 'belum_lunas' END AS payment_status
          FROM open_tempo ORDER BY due_date, invoice_date, id`,
       [customerId],

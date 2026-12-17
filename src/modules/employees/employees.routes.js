@@ -1,4 +1,4 @@
-// Endpoint /employees — master karyawan (perajin borongan, karyawan harian, prodo). Hanya Owner & Manajer.
+// Endpoint /employees — master karyawan (borongan: Cetak/Prodo/Cat, harian: Rias/Plastik — bagian disimpan di team_group). Hanya Owner & Manajer.
 // GET / tanpa parameter tetap mengembalikan karyawan aktif (dipakai halaman Absensi).
 
 import { Router } from 'express';
@@ -9,7 +9,8 @@ import { asyncHandler, ok } from '../../utils/http.js';
 import { requireUuid, validate } from '../../utils/validate.js';
 import { createEmployee, listEmployees, updateEmployee } from './employees.service.js';
 
-const TYPES = ['harian', 'borongan', 'prodo'];
+// Jenis 'prodo' terpisah sudah dihapus; perajin prodo = borongan dengan bagian Prodo.
+const TYPES = ['harian', 'borongan'];
 const rate = (label) => Joi.number().integer().min(0).max(100_000_000).label(label);
 
 const listSchema = Joi.object({

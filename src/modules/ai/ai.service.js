@@ -1,6 +1,6 @@
 import { query, withTransaction } from '../../db.js';
 import { ApiError } from '../../utils/http.js';
-import { jakartaTodaySql } from '../invoices/invoiceBalances.js';
+import { invoiceHasReceivableSql, invoiceReceivableSql, jakartaTodaySql } from '../invoices/invoiceBalances.js';
 import { aiClient } from './ai.client.js';
 
 // Skor risiko keterlambatan piutang (FastAPI /ai/v1/risk-predict) dan ringkasan naratif.
@@ -11,14 +11,14 @@ const today = jakartaTodaySql;
 // Satu baris per toko yang pernah punya nota tempo (confirmed).
 const FEATURE_SQL = `WITH tempo AS (
     SELECT i.customer_id, i.invoice_date, i.due_date,
-           GREATEST(0, i.total_amount - COALESCE(paid.amount, 0))::bigint AS outstanding,
+           GREATEST(0, ${invoiceReceivableSql} - COALESCE(paid.amount, 0))::bigint AS outstanding,
            paid.last_date
       FROM sales_invoices i
       LEFT JOIN LATERAL (
         SELECT SUM(credit) AS amount, MAX(entry_date) AS last_date
           FROM receivable_entries WHERE invoice_id = i.id AND entry_type = 'pembayaran'
       ) paid ON TRUE
-     WHERE i.status = 'confirmed' AND i.payment_type = 'tempo' AND i.customer_id IS NOT NULL
+     WHERE i.status = 'confirmed' AND ${invoiceHasReceivableSql} AND i.customer_id IS NOT NULL
   ), per_customer AS (
     SELECT customer_id,
            COUNT(*) FILTER (WHERE outstanding > 0)::int AS open_bon_count,
