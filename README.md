@@ -24,6 +24,19 @@ npm run dev               # API di http://localhost:5000/api/v1
 
 Opsional: `npm run seed:products` mengisi 12 produk contoh **sintetis** (aman dijalankan ulang).
 
+**Katalog asli UMKM.** Untuk mengganti produk contoh dengan katalog asli hasil data wrangling KENAN.xlsx (±2.700
+produk berkode asli dan berharga valid), buat dulu `master_produk_strict_valid.csv` di MaltaJaya-DS
+(`python scripts/wrangle_kenan.py --raw KENAN.xlsx`), lalu jalankan:
+
+```bash
+npm run import:catalog -- ../MaltaJaya-DS/data/processed/master_produk_strict_valid.csv --dry-run           # cek dulu
+npm run import:catalog -- ../MaltaJaya-DS/data/processed/master_produk_strict_valid.csv --archive-samples   # impor
+```
+
+Aman dijalankan ulang (kode yang sudah ada hanya diperbarui, stok tidak diubah). Stok produk baru berstatus
+"belum diinisialisasi" dan diisi lewat menu Stok setelah stok opname. `--archive-samples` mengarsipkan produk
+contoh `P-001`…`S-003`.
+
 Kalau port 5432 sudah dipakai PostgreSQL lain, ganti `POSTGRES_PORT` (mis. `5433`) dan port di `DATABASE_URL`.
 
 Untuk verifikasi Produksi–QC, siapkan database PostgreSQL uji lokal yang sudah dimigrasi, isi
