@@ -110,7 +110,7 @@
 | :---: | :--- | :--- | :--- |
 | `GET` | `/invoices` | `inventory`, `owner_manager` | Daftar nota berpaginasi. Query: `?customer_id=&payment_type=&status=&date_from=&date_to=&search=`. |
 | `GET` | `/invoices/:id` | `inventory`, `owner_manager` | Detail lengkap nota beserta `customer`, `items` (nilai *snapshot*), `print_count`, dan metadata untuk render cetak A4. |
-| `POST` | `/invoices` | `inventory`, `owner_manager` | Buat nota baru (`status`: `draft` atau langsung `confirmed`). Jika `confirmed`, langsung menjalankan transaksi atomik potong stok + buat entri piutang/kas. |
+| `POST` | `/invoices` | `inventory`, `owner_manager` | Buat nota baru (`status`: `draft` atau langsung `confirmed`). Jika `confirmed`, langsung menjalankan transaksi atomik potong stok + buat entri piutang/kas. `payment_type: tempo` hanya untuk pelanggan `customer_type = toko`; selain itu `422 TEMPO_NOT_ALLOWED`. |
 | `POST` | `/invoices/:id/confirm` | `inventory`, `owner_manager` | Konfirmasi nota dari `draft` → `confirmed` (potong stok atomik + kunci *snapshot* harga). |
 | `POST` | `/invoices/:id/print` | `inventory`, `owner_manager` | Mencatat aksi cetak A4 (`print_count += 1`). **Idempoten: tidak pernah memotong stok lagi.** |
 | `POST` | `/invoices/:id/void` | `owner_manager` | Membatalkan nota `confirmed` (`void_reason` wajib). Mengembalikan stok (`invoice_void_in`) dan mencatat penyesuaian di piutang/kas. |
