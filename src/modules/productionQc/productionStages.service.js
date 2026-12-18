@@ -6,7 +6,10 @@
 //              kurang     = jumlah batch − lolos                  (perbaikan TIDAK mengurangi kekurangan)
 //              bisa diperiksa sekarang = kurang − perbaikan
 // Batch selesai (pindah ke riwayat QC) bila kelima proses lolos = jumlah batch.
-// Stok barang jadi bertambah setiap ada unit lolos Plastik. Gaji borongan: lolos Cetak/Prodo/Cat per perajin × tarif borongan produk.
+// Unit jadi = lolos terkecil di antara kelima proses (unit baru siap jual setelah lolos SEMUA proses).
+// Stok barang jadi bertambah sebanyak unit jadi yang belum pernah dimasukkan ke stok, jadi lolos Plastik saja
+// tidak menambah stok selama Cetak/Prodo/Cat/Rias belum lolos.
+// Gaji borongan: lolos Cetak/Prodo/Cat per perajin × tarif borongan produk.
 
 import { query, withTransaction } from '../../db.js';
 import { ApiError } from '../../utils/http.js';
@@ -14,7 +17,6 @@ import { applyMovement } from '../stock/stock.service.js';
 
 export const STAGES = Object.freeze(['cetak', 'prodo', 'cat', 'rias', 'plastik']);
 export const BORONGAN_STAGES = Object.freeze(['cetak', 'prodo', 'cat']);
-const FINAL_STAGE = 'plastik';
 const STAGE_LABEL = { cetak: 'Cetak', prodo: 'Prodo', cat: 'Cat', rias: 'Rias', plastik: 'Plastik' };
 
 const BATCH_SELECT = `SELECT b.id, b.batch_code, b.product_id, b.requirement_id, b.production_date::text AS production_date,
@@ -54,6 +56,28 @@ async function lockStageBatch(client, batchId) {
   return batch;
 }
 
+/** Unit yang sudah lolos kelima proses (siap jual). */
+const finishedQty = (totals) => Math.min(...STAGES.map((s) => totals[s].passed));
+
+/**
+ * Masukkan ke stok unit jadi yang belum pernah masuk. Jumlah yang sudah masuk dihitung dari mutasi stok batch ini,
+ * sehingga aman dipanggil berulang. Tidak pernah mengurangi stok (unit yang sudah masuk bisa saja sudah terjual).
+ */
+async function addFinishedToStock(client, batch, totals, eventId, userId) {
+  const { rows: [{ added }] } = await client.query(
+    `SELECT COALESCE(SUM(m.qty_change), 0)::int AS added
+       FROM stock_movements m JOIN production_stage_events e ON e.id = m.reference_id
+      WHERE m.reference_type = 'production_qc' AND m.movement_type = 'qc_in' AND e.batch_id = $1`, [batch.id],
+  );
+  const qty = finishedQty(totals) - added;
+  if (qty <= 0) return;
+  await applyMovement(client, {
+    productId: batch.product_id, type: 'qc_in', qtyChange: qty, reason: `Lolos semua proses QC ${batch.batch_code}`,
+    referenceType: 'production_qc', referenceId: eventId, userId,
+  });
+  await client.query('UPDATE production_qc_records SET stock_added_at = NOW() WHERE id = $1', [batch.id]);
+}
+
 /** Simpan ringkasan proses ke baris batch agar daftar, antrean, kebutuhan, dan dasbor tetap konsisten. */
 async function syncBatch(client, batch, userId, notes) {
   const totals = await stageTotals(client, batch.id);
@@ -69,7 +93,7 @@ async function syncBatch(client, batch, userId, notes) {
             qc_by = COALESCE($6, qc_by), qc_at = CASE WHEN $6::uuid IS NULL THEN qc_at ELSE NOW() END,
             qc_notes = COALESCE($7, qc_notes)
       WHERE id = $1`,
-    [batch.id, totals[FINAL_STAGE].passed, rework, status, done, userId, notes],
+    [batch.id, finishedQty(totals), rework, status, done, userId, notes],
   );
   return totals;
 }
@@ -163,6 +187,7 @@ export function inspectStages(batchId, { request_id, operation_date, notes = nul
     }
 
     const cleanNotes = notes || null;
+    let lastEventId = null;
     for (const e of rows) {
       const { rows: [event] } = await client.query(
         `INSERT INTO production_stage_events (batch_id, request_id, event_type, stage, employee_id, passed_qty, rework_qty,
@@ -171,15 +196,10 @@ export function inspectStages(batchId, { request_id, operation_date, notes = nul
         [batchId, request_id, e.stage, e.employee_id ?? null, e.passed_qty, e.rework_qty, userId, operation_date,
           e.notes || cleanNotes],
       );
-      if (e.stage === FINAL_STAGE && e.passed_qty > 0) {
-        await applyMovement(client, {
-          productId: batch.product_id, type: 'qc_in', qtyChange: e.passed_qty, reason: `Lolos QC Plastik ${batch.batch_code}`,
-          referenceType: 'production_qc', referenceId: event.id, userId,
-        });
-        await client.query('UPDATE production_qc_records SET stock_added_at = NOW() WHERE id = $1', [batchId]);
-      }
+      lastEventId = event.id;
     }
-    await syncBatch(client, batch, userId, cleanNotes);
+    const totalsAfter = await syncBatch(client, batch, userId, cleanNotes);
+    await addFinishedToStock(client, batch, totalsAfter, lastEventId, userId);
     return getBatchStages(batchId, client);
   });
 }
