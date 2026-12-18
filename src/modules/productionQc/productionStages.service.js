@@ -1,10 +1,12 @@
 // QC per proses (permintaan PIC). Setiap batch diperiksa di 5 proses: Cetak, Prodo, Cat (borongan — per perajin,
-// boleh lebih dari satu) lalu Rias dan Plastik (harian — cukup total). Proses berjalan bebas (tidak berurutan).
+// boleh lebih dari satu) lalu Rias dan Plastik (harian — cukup total). Proses berurutan: unit hanya bisa diperiksa di
+// suatu proses setelah lolos proses sebelumnya (Cetak → Prodo → Cat → Rias → Plastik).
 //
 // Per proses:  lolos      = Σ lolos pemeriksaan
 //              perbaikan  = Σ perbaikan − Σ selesai diperbaiki   (sedang di menu Produksi > Perbaikan)
 //              kurang     = jumlah batch − lolos                  (perbaikan TIDAK mengurangi kekurangan)
-//              bisa diperiksa sekarang = kurang − perbaikan
+//              batas      = jumlah batch (Cetak) atau lolos proses sebelumnya
+//              bisa diperiksa sekarang = batas − lolos − perbaikan
 // Batch selesai (pindah ke riwayat QC) bila kelima proses lolos = jumlah batch.
 // Unit jadi = lolos terkecil di antara kelima proses (unit baru siap jual setelah lolos SEMUA proses).
 // Stok barang jadi bertambah sebanyak unit jadi yang belum pernah dimasukkan ke stok, jadi lolos Plastik saja
@@ -37,12 +39,18 @@ async function stageTotals(db, batchId) {
   return totals;
 }
 
+/** Batas unit proses ke-i: jumlah batch untuk proses pertama, selebihnya lolos proses sebelumnya. */
+const stageLimit = (target, passedOf, i) => (i === 0 ? target : Math.min(target, passedOf(STAGES[i - 1])));
+
 function summarize(target, totals) {
-  return STAGES.map((stage) => {
+  return STAGES.map((stage, i) => {
     const { passed, rework } = totals[stage];
+    const limit = stageLimit(target, (s) => totals[s].passed, i);
     return {
       stage, label: STAGE_LABEL[stage], borongan: BORONGAN_STAGES.includes(stage), target,
-      passed_qty: passed, rework_qty: rework, remaining_qty: target - passed, available_qty: target - passed - rework,
+      previous_stage: i === 0 ? null : STAGES[i - 1], limit_qty: limit,
+      passed_qty: passed, rework_qty: rework, remaining_qty: target - passed,
+      available_qty: Math.max(0, limit - passed - rework),
     };
   });
 }
@@ -157,6 +165,7 @@ export function inspectStages(batchId, { request_id, operation_date, notes = nul
 
     const totals = await stageTotals(client, batchId);
     const requested = Object.fromEntries(STAGES.map((s) => [s, 0]));
+    const newPassed = Object.fromEntries(STAGES.map((s) => [s, 0]));
     for (const e of rows) {
       const borongan = BORONGAN_STAGES.includes(e.stage);
       if (borongan && !e.employee_id) {
@@ -176,15 +185,19 @@ export function inspectStages(batchId, { request_id, operation_date, notes = nul
           [{ field: 'employee_id', stage: e.stage }]);
       }
       requested[e.stage] += e.passed_qty + e.rework_qty;
+      newPassed[e.stage] += e.passed_qty;
     }
-    for (const stage of STAGES) {
-      const available = batch.produced_qty - totals[stage].passed - totals[stage].rework;
+    // Berurutan: lolos proses sebelumnya (termasuk yang diisi di kiriman ini) menjadi batas proses berikutnya.
+    STAGES.forEach((stage, i) => {
+      const limit = stageLimit(batch.produced_qty, (s) => totals[s].passed + newPassed[s], i);
+      const available = Math.max(0, limit - totals[stage].passed - totals[stage].rework);
       if (requested[stage] > available) {
+        const reason = i === 0 ? '' : ` (lolos ${STAGE_LABEL[STAGES[i - 1]]} ${limit})`;
         throw new ApiError(422, 'QC_QTY_EXCEEDS_AVAILABLE',
-          `Proses ${STAGE_LABEL[stage]}: yang bisa diperiksa ${available}, diisi ${requested[stage]}.`,
-          [{ stage, available_qty: available, requested_qty: requested[stage] }]);
+          `Proses ${STAGE_LABEL[stage]}: yang bisa diperiksa ${available}${reason}, diisi ${requested[stage]}.`,
+          [{ stage, available_qty: available, limit_qty: limit, requested_qty: requested[stage] }]);
       }
-    }
+    });
 
     const cleanNotes = notes || null;
     let lastEventId = null;
