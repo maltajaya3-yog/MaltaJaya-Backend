@@ -6,7 +6,8 @@ const jakartaToday = "(NOW() AT TIME ZONE 'Asia/Jakarta')::date";
 const periodFields = 'id, period_name, start_date::text, end_date::text, status';
 
 // Aturan premi kerajinan Studio Malta: dihitung per minggu Sabtu–Jumat, Rp premi per hari masuk yang dicentang.
-// Telat lebih dari toleransi ini (0 = telat 1 menit pun) atau tidak masuk di hari kerja menghanguskan premi
+// Telat lebih dari toleransi ini (0 = telat 1 menit pun) atau tidak masuk penuh (absen / setengah hari) di hari kerja
+// menghanguskan premi
 // seminggu itu saja; minggu lain dalam periode tetap dihitung sendiri.
 export const CRAFT_BONUS_LATE_TOLERANCE_MINUTES = 0;
 
@@ -27,7 +28,8 @@ const payrollInputsSql = `
       FROM (SELECT DISTINCT employee_id FROM period_rows) x
       CROSS JOIN workdays w
       LEFT JOIN period_rows r ON r.employee_id = x.employee_id AND r.attendance_date = w.day
-     WHERE r.id IS NULL OR r.work_day_credit <= 0
+     -- Tidak masuk penuh: tidak ada absensi, izin (kredit 0), atau setengah hari (kredit < 1).
+     WHERE r.id IS NULL OR r.work_day_credit < 1
      GROUP BY x.employee_id, w.week_start
   ), premi_weeks AS (
     SELECT r.employee_id, r.week_start,
