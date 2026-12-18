@@ -35,6 +35,10 @@ payrollRoutes.post('/', asyncHandler(async (req, res) => {
   if (!valid || end.getTime() - start.getTime() !== 13 * 86400000) {
     throw new ApiError(400, 'VALIDATION_ERROR', 'Periode harus mencakup 14 hari kalender.');
   }
+  // Minggu premi Studio Malta Sabtu–Jumat, jadi periode 14 hari selalu mulai Sabtu dan selesai Jumat.
+  if (start.getUTCDay() !== 6) {
+    throw new ApiError(400, 'VALIDATION_ERROR', 'Periode payroll harus mulai hari Sabtu.');
+  }
   const { period, reused } = await createPayrollDraft(input, req.user.id);
   return ok(res, period, { status: reused ? 200 : 201, message: 'Draf payroll tersimpan' });
 }));
