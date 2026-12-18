@@ -57,6 +57,14 @@ const customerCreate = Joi.object({
   phone: text(30).pattern(/^\+?[0-9 ()-]{8,29}$/).allow('', null),
 });
 
+// Ubah toko: kirim field yang berubah saja. Nota lama ikut menampilkan data toko terbaru.
+const customerUpdate = Joi.object({
+  customer_code: text(32).uppercase(),
+  name: text(150),
+  city: text(100),
+  phone: text(30).pattern(/^\+?[0-9 ()-]{8,29}$/).allow('', null),
+}).min(1);
+
 export const invoiceRoutes = Router();
 export const customerRoutes = Router();
 
@@ -98,6 +106,27 @@ customerRoutes.get('/', canUseInvoices, asyncHandler(async (req, res) => {
 }));
 
 customerRoutes.get('/:id/receivables', ...customerLedgerHandlers);
+
+customerRoutes.patch('/:id', canUseInvoices, asyncHandler(async (req, res) => {
+  const id = requireUuid(req.params.id, 'Pelanggan');
+  const b = validate(customerUpdate, req.body);
+  if (b.phone === '') b.phone = null;
+  const fields = ['customer_code', 'name', 'city', 'phone'].filter((k) => b[k] !== undefined);
+  const sets = fields.map((k, i) => `${k} = $${i + 2}`).join(', ');
+  let rows;
+  try {
+    ({ rows } = await query(
+      `UPDATE customers SET ${sets}, updated_at = NOW() WHERE id = $1 AND is_active
+       RETURNING id, customer_code, name, city, phone, default_term_days`,
+      [id, ...fields.map((k) => b[k])],
+    ));
+  } catch (err) {
+    if (err.code !== '23505') throw err;
+    throw new ApiError(409, 'DUPLICATE_CODE', 'Kode pelanggan sudah dipakai.', [{ field: 'customer_code' }]);
+  }
+  if (!rows.length) throw new ApiError(404, 'NOT_FOUND', 'Pelanggan tidak ditemukan.');
+  return ok(res, rows[0], { message: 'Data toko diperbarui' });
+}));
 
 customerRoutes.post('/', canUseInvoices, asyncHandler(async (req, res) => {
   const b = validate(customerCreate, req.body);

@@ -15,6 +15,7 @@ const listSchema = Joi.object({
   sku_code: Joi.string().trim().uppercase().max(50).label('Kode barang'),
   // Boleh lebih dari satu, dipisah koma: ?movement_type=initial_stock,qc_in
   movement_type: Joi.string()
+    .max(255)
     .custom((v, h) => {
       const list = v.split(',').map((s) => s.trim()).filter(Boolean);
       return list.length && list.every((t) => TYPES.includes(t)) ? list : h.error('any.invalid');
