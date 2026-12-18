@@ -1,11 +1,11 @@
 // Akses data produk. Perubahan jumlah stok TIDAK dilakukan di sini, tapi lewat stock.service.js.
 
 import { randomUUID } from 'node:crypto';
-import { config } from '../../config.js';
 import { query, withTransaction } from '../../db.js';
 import { canAccess } from '../../roles.js';
 import { ApiError } from '../../utils/http.js';
 import { BUILT_IN_CATEGORIES } from './products.schemas.js';
+import { productImageUrl } from './productImage.js';
 
 export const PRODUCT_COLUMNS = `id, sku_code, name, main_category, sub_category, size_label, variant_label, unit,
   selling_price, piecework_rate, current_stock, stock_initialized_at, image_path, is_active, created_at, updated_at`;
@@ -16,11 +16,11 @@ const UPDATABLE = ['name', 'main_category', 'sub_category', 'size_label', 'varia
  * Bentuk respons produk untuk role tertentu:
  * - harga jual (izin sellingPriceView) & tarif borongan (izin priceView) dibuang untuk role tanpa izin
  *   (field-stripping, bukan sekadar disembunyikan di FE);
- * - image_path diganti URL publik foto.
+ * - image_path diganti URL foto untuk frontend.
  */
 export function toProductResponse(row, role) {
   const { image_path: imagePath, deleted_by_id: deletedById, deleted_by_name: deletedByName, ...product } = row;
-  product.image_url = imagePath ? `${config.publicUrl}/uploads/${imagePath}` : null;
+  product.image_url = productImageUrl(row.id, imagePath);
   if ('deleted_at' in row) product.deleted_by = deletedById ? { id: deletedById, full_name: deletedByName } : null;
   if (!canAccess(role, 'sellingPriceView')) delete product.selling_price;
   if (!canAccess(role, 'priceView')) delete product.piecework_rate;
@@ -55,6 +55,14 @@ export async function findProduct(id) {
   const { rows } = await query(`SELECT ${PRODUCT_COLUMNS} FROM products WHERE id = $1 AND is_active`, [id]);
   if (!rows[0]) throw new ApiError(404, 'NOT_FOUND', 'Produk tidak ditemukan.');
   return rows[0];
+}
+
+export async function findProductImagePath(id, role) {
+  const { rows: [row] } = await query('SELECT image_path, is_active FROM products WHERE id = $1', [id]);
+  if (!row || (!row.is_active && !canAccess(role, 'movementView'))) {
+    throw new ApiError(404, 'NOT_FOUND', 'Produk tidak ditemukan.');
+  }
+  return row.image_path;
 }
 
 export async function findProductBySku(skuCode) {

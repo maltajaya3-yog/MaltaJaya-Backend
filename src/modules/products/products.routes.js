@@ -8,7 +8,7 @@ import { ApiError, asyncHandler, ok, pageMeta } from '../../utils/http.js';
 import { requireUuid, validate } from '../../utils/validate.js';
 import { adjustToPhysical, applyMovement, initializeStock } from '../stock/stock.service.js';
 import { recentMovements } from '../stock/stockMovements.service.js';
-import { deleteProductImage, saveProductImage, uploadProductImage } from './productImage.js';
+import { cleanupProductImage, readBlobProductImage, saveProductImage, uploadProductImage } from './productImage.js';
 import {
   adjustStockSchema,
   categorySchema,
@@ -25,6 +25,7 @@ import {
   deleteProductCategory,
   findProduct,
   findProductBySku,
+  findProductImagePath,
   insertProduct,
   listDeletedProducts,
   listProductCategories,
@@ -163,6 +164,19 @@ router.post(
   }),
 );
 
+// GET /products/:id/image (private Blob, login + izin melihat stok)
+router.get(
+  '/:id/image',
+  canView,
+  asyncHandler(async (req, res) => {
+    const id = requireUuid(req.params.id, 'Produk');
+    const imagePath = await findProductImagePath(id, req.user.role);
+    const image = await readBlobProductImage(imagePath);
+    res.set('Cache-Control', 'private, no-store');
+    return res.type('image/webp').send(image);
+  }),
+);
+
 // PUT /products/:id/image  (multipart/form-data, field `image`)
 router.put(
   '/:id/image',
@@ -176,10 +190,10 @@ router.put(
     try {
       result = await withTransaction((client) => setProductImage(client, id, newPath));
     } catch (err) {
-      await deleteProductImage(newPath); // DB gagal -> jangan tinggalkan file yatim
+      await cleanupProductImage(newPath); // DB gagal -> bersihkan file baru jika memungkinkan
       throw err;
     }
-    await deleteProductImage(result.oldPath);
+    await cleanupProductImage(result.oldPath);
     return ok(res, respond(req)(result.product), { message: 'Foto produk disimpan' });
   }),
 );
@@ -191,7 +205,7 @@ router.delete(
   asyncHandler(async (req, res) => {
     const id = requireUuid(req.params.id, 'Produk');
     const result = await withTransaction((client) => setProductImage(client, id, null));
-    await deleteProductImage(result.oldPath);
+    await cleanupProductImage(result.oldPath);
     return ok(res, respond(req)(result.product), { message: 'Foto produk dihapus' });
   }),
 );
