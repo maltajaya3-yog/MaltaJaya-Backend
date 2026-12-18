@@ -117,10 +117,15 @@ export async function createInvoice(input, user) {
     let customer;
     if (input.customer_id) {
       ({ rows: [customer] } = await client.query(
-        `SELECT id, customer_code, name, city, phone, default_term_days
+        `SELECT id, customer_code, name, city, phone, default_term_days, customer_type
          FROM customers WHERE id = $1 AND is_active`, [input.customer_id],
       ));
       if (!customer) throw new ApiError(404, 'NOT_FOUND', 'Pelanggan aktif tidak ditemukan.');
+      // Tempo (utang) hanya untuk toko rekanan. Perorangan/gereja/lainnya wajib tunai; piutang mereka hanya dari ongkir.
+      if (input.payment_type === 'tempo' && customer.customer_type !== 'toko') {
+        throw new ApiError(422, 'TEMPO_NOT_ALLOWED', 'Pembayaran tempo hanya untuk toko rekanan. Pelanggan ini wajib bayar tunai.',
+          [{ field: 'payment_type' }]);
+      }
     } else if (input.shipping_cost > 0) {
       // Ongkir selalu masuk piutang, jadi pembeli perorangan/gereja didaftarkan sebagai pelanggan agar punya buku piutang.
       customer = await findOrCreateBuyer(client, input.buyer_name, input.buyer_type ?? 'perorangan');
