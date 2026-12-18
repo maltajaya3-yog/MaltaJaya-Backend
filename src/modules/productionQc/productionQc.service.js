@@ -138,7 +138,9 @@ const ACTIVITY_SQL = `
       JOIN production_qc_records b ON b.id = e.batch_id
       LEFT JOIN employees w ON w.id = e.employee_id
   )`;
-const ACTIVITY_WHERE = `WHERE ($1::text IS NULL OR a.kind = $1) AND ($6::text IS NULL OR a.grp = $6)
+// 'perbaikan_dikirim' = pemeriksaan QC yang mengirim unit ke perbaikan (rework_qty > 0).
+const ACTIVITY_WHERE = `WHERE ($1::text IS NULL OR a.kind = $1 OR ($1 = 'perbaikan_dikirim' AND a.kind = 'qc_diperiksa' AND a.rework_qty > 0))
+  AND ($6::text IS NULL OR a.grp = $6)
   AND ($2::date IS NULL OR (a.at AT TIME ZONE 'Asia/Jakarta')::date >= $2)
   AND ($3::date IS NULL OR (a.at AT TIME ZONE 'Asia/Jakarta')::date <= $3)`;
 
@@ -154,10 +156,14 @@ export async function listActivity({ group, kind, from, to, page, limit }) {
         FROM activity a JOIN products p ON p.id = a.product_id LEFT JOIN users u ON u.id = a.actor_id
         ${ACTIVITY_WHERE}
        ORDER BY a.at DESC, a.id DESC LIMIT $4 OFFSET $5`, [...filter, limit, (page - 1) * limit, grp]),
-    query(`${ACTIVITY_SQL} SELECT COUNT(*)::int AS total FROM activity a ${ACTIVITY_WHERE} AND $4::int IS NULL AND $5::int IS NULL`,
+    query(`${ACTIVITY_SQL} SELECT COUNT(*)::int AS total,
+             COALESCE(SUM(a.rework_qty) FILTER (WHERE a.kind = 'qc_diperiksa'), 0)::int AS rework_qty,
+             COALESCE(SUM(a.qty) FILTER (WHERE a.kind = 'perbaikan_selesai'), 0)::int AS repaired_qty
+        FROM activity a ${ACTIVITY_WHERE} AND $4::int IS NULL AND $5::int IS NULL`,
       [...filter, null, null, grp]),
   ]);
-  return { items: data.rows, total: count.rows[0].total };
+  const { total, rework_qty, repaired_qty } = count.rows[0];
+  return { items: data.rows, total, summary: { rework_qty, repaired_qty } };
 }
 
 export async function listArtisans({ page, limit }) {

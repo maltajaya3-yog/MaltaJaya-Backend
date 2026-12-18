@@ -90,7 +90,7 @@ const stageReworkSchema = Joi.object({
   repaired_qty: quantity.min(1).required(),
 });
 const completedListSchema = Joi.object({ ...pagination, from: date.label('Tanggal awal'), to: date.label('Tanggal akhir') });
-const ACTIVITY_KINDS = ['kebutuhan_diajukan', 'kebutuhan_dibatalkan', 'batch_dicatat', 'qc_diperiksa', 'perbaikan_selesai'];
+const ACTIVITY_KINDS = ['kebutuhan_diajukan', 'kebutuhan_dibatalkan', 'batch_dicatat', 'qc_diperiksa', 'perbaikan_dikirim', 'perbaikan_selesai'];
 const activityListSchema = Joi.object({
   ...pagination,
   group: Joi.string().valid('batch', 'pengajuan').label('Kelompok aktivitas'),
@@ -132,8 +132,8 @@ router.get('/activity', canViewActivity, asyncHandler(async (req, res) => {
   if (filters.from && filters.to && filters.from > filters.to) {
     throw new ApiError(400, 'VALIDATION_ERROR', 'Tanggal awal tidak boleh setelah tanggal akhir.', [{ field: 'from' }]);
   }
-  const { items, total } = await listActivity(filters);
-  return ok(res, items, { meta: pageMeta(filters, total) });
+  const { items, total, summary } = await listActivity(filters);
+  return ok(res, items, { meta: { ...pageMeta(filters, total), summary } });
 }));
 
 router.get('/inspections', canViewInspections, asyncHandler(async (req, res) => {
