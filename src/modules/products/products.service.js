@@ -1,9 +1,11 @@
 // Akses data produk. Perubahan jumlah stok TIDAK dilakukan di sini, tapi lewat stock.service.js.
 
+import { randomUUID } from 'node:crypto';
 import { config } from '../../config.js';
 import { query, withTransaction } from '../../db.js';
 import { canAccess } from '../../roles.js';
 import { ApiError } from '../../utils/http.js';
+import { BUILT_IN_CATEGORIES } from './products.schemas.js';
 
 export const PRODUCT_COLUMNS = `id, sku_code, name, main_category, sub_category, size_label, variant_label, unit,
   selling_price, piecework_rate, current_stock, stock_initialized_at, image_path, is_active, created_at, updated_at`;
@@ -12,17 +14,16 @@ const UPDATABLE = ['name', 'main_category', 'sub_category', 'size_label', 'varia
 
 /**
  * Bentuk respons produk untuk role tertentu:
- * - harga jual & tarif borongan dibuang untuk role tanpa izin (field-stripping, bukan sekadar disembunyikan di FE);
+ * - harga jual (izin sellingPriceView) & tarif borongan (izin priceView) dibuang untuk role tanpa izin
+ *   (field-stripping, bukan sekadar disembunyikan di FE);
  * - image_path diganti URL publik foto.
  */
 export function toProductResponse(row, role) {
   const { image_path: imagePath, deleted_by_id: deletedById, deleted_by_name: deletedByName, ...product } = row;
   product.image_url = imagePath ? `${config.publicUrl}/uploads/${imagePath}` : null;
   if ('deleted_at' in row) product.deleted_by = deletedById ? { id: deletedById, full_name: deletedByName } : null;
-  if (!canAccess(role, 'priceView')) {
-    delete product.selling_price;
-    delete product.piecework_rate;
-  }
+  if (!canAccess(role, 'sellingPriceView')) delete product.selling_price;
+  if (!canAccess(role, 'priceView')) delete product.piecework_rate;
   return product;
 }
 
@@ -79,7 +80,58 @@ async function assertNameAvailable(client, name, excludeId = null) {
   }
 }
 
+/* ---------- Kategori produk ---------- */
+
+/** Daftar kategori: bawaan + buatan pengguna. `used` = dipakai produk (termasuk yang diarsipkan). */
+export async function listProductCategories() {
+  const { rows } = await query(
+    `SELECT c.code, c.label, EXISTS (SELECT 1 FROM products p WHERE p.main_category = c.code) AS used
+       FROM product_categories c ORDER BY LOWER(c.label)`,
+  );
+  return [
+    ...BUILT_IN_CATEGORIES.map(([code, label]) => ({ code, label, custom: false })),
+    ...rows.map(({ code, label, used }) => ({ code, label, custom: true, used })),
+  ];
+}
+
+export async function createProductCategory({ label }, userId) {
+  const clean = label.trim().replace(/\s+/g, ' ');
+  const lower = clean.toLowerCase();
+  const duplicate = () => new ApiError(409, 'DUPLICATE_CATEGORY', `Kategori "${clean}" sudah ada.`, [{ field: 'label' }]);
+  if (BUILT_IN_CATEGORIES.some(([, l]) => l.toLowerCase() === lower)) throw duplicate();
+  const code = 'kat_' + randomUUID().replace(/-/g, '').slice(0, 12);
+  try {
+    const { rows: [row] } = await query(
+      'INSERT INTO product_categories (code, label, created_by) VALUES ($1, $2, $3) RETURNING code, label',
+      [code, clean, userId],
+    );
+    return { ...row, custom: true, used: false };
+  } catch (err) {
+    if (err.code !== '23505') throw err;
+    throw duplicate();
+  }
+}
+
+/** Hapus kategori buatan; ditolak bila masih dipakai produk (termasuk arsip) supaya data lama tetap berlabel. */
+export async function deleteProductCategory(code) {
+  const { rows: [row] } = await query('SELECT code FROM product_categories WHERE code = $1', [code]);
+  if (!row) throw new ApiError(404, 'NOT_FOUND', 'Kategori tidak ditemukan.');
+  const { rowCount } = await query(
+    `DELETE FROM product_categories c WHERE c.code = $1
+        AND NOT EXISTS (SELECT 1 FROM products p WHERE p.main_category = c.code)`, [code],
+  );
+  if (!rowCount) throw new ApiError(409, 'CATEGORY_IN_USE', 'Kategori masih dipakai barang (termasuk yang diarsipkan) sehingga tidak bisa dihapus.');
+  return { code };
+}
+
+async function assertCategory(client, code) {
+  if (code === undefined || BUILT_IN_CATEGORIES.some(([c]) => c === code)) return;
+  const { rows } = await client.query('SELECT 1 FROM product_categories WHERE code = $1', [code]);
+  if (!rows[0]) throw new ApiError(400, 'VALIDATION_ERROR', 'Kategori tidak dikenal.', [{ field: 'main_category' }]);
+}
+
 export async function insertProduct(client, p) {
+  await assertCategory(client, p.main_category);
   await assertNameAvailable(client, p.name);
   try {
     const { rows } = await client.query(
@@ -110,6 +162,7 @@ export async function updateProduct(client, id, changes, role) {
   if (changes.piecework_rate !== undefined && changes.piecework_rate !== cur[0].piecework_rate && !canAccess(role, 'rateEdit')) {
     throw new ApiError(403, 'FORBIDDEN', 'Tarif borongan hanya bisa diubah oleh Owner & Manajer.');
   }
+  await assertCategory(client, changes.main_category);
   // Hanya dicek saat nama benar-benar diganti, supaya data lama yang terlanjur kembar tetap bisa diedit.
   const sameName = (a, b) => a.trim().toLowerCase() === b.trim().toLowerCase();
   if (changes.name !== undefined && !sameName(changes.name, cur[0].name)) await assertNameAvailable(client, changes.name, id);

@@ -9,8 +9,10 @@ const MONTHS = 12;
 const monthStartSql = `DATE_TRUNC('month', ${jakartaTodaySql}::timestamp)::date`;
 const rangeStartSql = `(${monthStartSql} - INTERVAL '${MONTHS - 1} months')::date`;
 // Kategori & jenis dalam huruf besar seperti sheet Excel (PATUNG, SALIB, PATUNG MARIA, ...).
-const kategoriSql = (p) => `UPPER(${p}.main_category)`;
-const subKategoriSql = (p) => `UPPER(COALESCE(NULLIF(BTRIM(${p}.sub_category), ''), ${p}.main_category))`;
+// Kategori buatan pengguna ('kat_...') ditampilkan dengan labelnya, bukan kodenya.
+const kategoriLabelSql = (p) => `COALESCE((SELECT c.label FROM product_categories c WHERE c.code = ${p}.main_category), ${p}.main_category)`;
+const kategoriSql = (p) => `UPPER(${kategoriLabelSql(p)})`;
+const subKategoriSql = (p) => `UPPER(COALESCE(NULLIF(BTRIM(${p}.sub_category), ''), ${kategoriLabelSql(p)}))`;
 
 const DATASETS = {
   // Pertanyaan bisnis 1: satu baris per toko yang pernah punya tagihan tempo.

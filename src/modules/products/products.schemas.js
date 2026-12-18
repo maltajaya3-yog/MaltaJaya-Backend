@@ -4,7 +4,15 @@ import Joi from 'joi';
 
 export const MAX_STOCK = 100_000;
 export const MAX_RUPIAH = 1_000_000_000;
-export const CATEGORIES = ['patung', 'salib', 'perlengkapan', 'lainnya'];
+// Kategori bawaan; selebihnya kategori buatan pengguna berkode 'kat_...' (dicek ada di product_categories oleh service).
+export const BUILT_IN_CATEGORIES = [['patung', 'Patung'], ['salib', 'Salib']];
+const category = Joi.string()
+  .pattern(new RegExp(`^(${BUILT_IN_CATEGORIES.map(([c]) => c).join('|')}|kat_[a-z0-9]+)$`))
+  .messages({ 'string.pattern.base': 'Kategori tidak dikenal.' });
+
+export const categorySchema = Joi.object({
+  label: Joi.string().trim().min(2).max(60).required().label('Nama kategori'),
+});
 
 const sku = Joi.string()
   .trim()
@@ -18,7 +26,7 @@ const rupiah = Joi.number().integer().min(0).max(MAX_RUPIAH);
 
 export const listProductsSchema = Joi.object({
   search: Joi.string().trim().max(100).allow('').label('Pencarian'),
-  main_category: Joi.string().valid(...CATEGORIES).label('Kategori'),
+  main_category: category.label('Kategori'),
   stock_status: Joi.string().valid('uninitialized', 'empty', 'available').label('Status stok'),
   page: Joi.number().integer().min(1).default(1).label('page'),
   limit: Joi.number().integer().min(1).max(500).default(25).label('limit'),
@@ -37,7 +45,7 @@ export const deleteProductSchema = Joi.object({
 export const createProductSchema = Joi.object({
   sku_code: sku.required().label('Kode barang'),
   name: text(200).min(1).required().label('Nama produk'),
-  main_category: Joi.string().valid(...CATEGORIES).required().label('Kategori'),
+  main_category: category.required().label('Kategori'),
   sub_category: optionalText(100).label('Sub kategori'),
   size_label: optionalText(50).label('Ukuran'),
   variant_label: optionalText(100).label('Varian/bahan'),
@@ -52,7 +60,7 @@ export const createProductSchema = Joi.object({
 // Field yang tidak dikirim tetap undefined (tidak diubah). Kirim null untuk mengosongkan.
 export const updateProductSchema = Joi.object({
   name: text(200).min(1).label('Nama produk'),
-  main_category: Joi.string().valid(...CATEGORIES).label('Kategori'),
+  main_category: category.label('Kategori'),
   sub_category: text(100).allow(null, '').empty('').label('Sub kategori'),
   size_label: text(50).allow(null, '').empty('').label('Ukuran'),
   variant_label: text(100).allow(null, '').empty('').label('Varian/bahan'),
