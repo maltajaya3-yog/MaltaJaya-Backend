@@ -94,8 +94,10 @@ CREATE TABLE IF NOT EXISTS products (
     sku_code             VARCHAR(50) NOT NULL UNIQUE
                          CHECK (sku_code = UPPER(BTRIM(sku_code)) AND sku_code <> ''),
     name                 VARCHAR(200) NOT NULL,
+    -- Bawaan 'patung'/'salib', atau kategori buatan pengguna ('kat_...', tabel product_categories).
     main_category        VARCHAR(30) NOT NULL
-                         CHECK (main_category IN ('patung', 'salib', 'perlengkapan', 'lainnya')),
+                         CONSTRAINT products_main_category_check
+                         CHECK (main_category IN ('patung', 'salib') OR main_category ~ '^kat_[a-z0-9]+$'),
     sub_category         VARCHAR(100),
     size_label           VARCHAR(50),
     variant_label        VARCHAR(100),
@@ -117,6 +119,17 @@ CREATE TABLE IF NOT EXISTS products (
 
 CREATE INDEX IF NOT EXISTS idx_products_category
     ON products (main_category, sub_category);
+
+-- Kategori produk buatan pengguna (mis. "Tempat lilin"), di luar bawaan 'patung' & 'salib'.
+CREATE TABLE IF NOT EXISTS product_categories (
+    code        VARCHAR(40) PRIMARY KEY CHECK (code ~ '^kat_[a-z0-9]+$'),
+    label       VARCHAR(60) NOT NULL CHECK (BTRIM(label) <> ''),
+    created_by  UUID REFERENCES users(id) ON DELETE SET NULL,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS uq_product_categories_label
+    ON product_categories (LOWER(BTRIM(label)));
 
 CREATE INDEX IF NOT EXISTS idx_products_name_lower
     ON products (LOWER(name));

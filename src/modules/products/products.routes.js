@@ -11,6 +11,7 @@ import { recentMovements } from '../stock/stockMovements.service.js';
 import { deleteProductImage, saveProductImage, uploadProductImage } from './productImage.js';
 import {
   adjustStockSchema,
+  categorySchema,
   createProductSchema,
   deleteProductSchema,
   initializeStockSchema,
@@ -20,10 +21,13 @@ import {
 } from './products.schemas.js';
 import {
   archiveProduct,
+  createProductCategory,
+  deleteProductCategory,
   findProduct,
   findProductBySku,
   insertProduct,
   listDeletedProducts,
+  listProductCategories,
   listProducts,
   restoreProduct,
   setProductImage,
@@ -44,6 +48,28 @@ router.get(
     const q = validate(listProductsSchema, req.query);
     const { items, total } = await listProducts({ search: q.search, category: q.main_category, stockStatus: q.stock_status, page: q.page, limit: q.limit });
     return ok(res, items.map(respond(req)), { message: 'Data produk berhasil dimuat', meta: pageMeta(q, total) });
+  }),
+);
+
+// Kategori produk: bawaan (patung, salib) + buatan pengguna. Harus didaftarkan sebelum /:id.
+router.get('/categories', canView, asyncHandler(async (_req, res) => ok(res, await listProductCategories())));
+
+router.post(
+  '/categories',
+  canEdit,
+  asyncHandler(async (req, res) => {
+    const input = validate(categorySchema, req.body);
+    return ok(res, await createProductCategory(input, req.user.id), { status: 201, message: 'Kategori ditambahkan' });
+  }),
+);
+
+router.delete(
+  '/categories/:code',
+  canEdit,
+  asyncHandler(async (req, res) => {
+    const code = String(req.params.code);
+    if (!/^kat_[a-z0-9]+$/.test(code)) throw new ApiError(400, 'VALIDATION_ERROR', 'Kategori bawaan tidak bisa dihapus.');
+    return ok(res, await deleteProductCategory(code), { message: 'Kategori dihapus' });
   }),
 );
 
