@@ -5,23 +5,67 @@ import { lockPayrollInputs } from './payrollLock.js';
 const jakartaToday = "(NOW() AT TIME ZONE 'Asia/Jakarta')::date";
 const periodFields = 'id, period_name, start_date::text, end_date::text, status';
 
-// Toleransi telat untuk premi kerajinan: telat lebih dari ini pada suatu hari menggugurkan premi hari itu.
-export const CRAFT_BONUS_LATE_TOLERANCE_MINUTES = 15;
+// Aturan premi kerajinan Studio Malta: dihitung per minggu Sabtu–Jumat, Rp premi per hari masuk yang dicentang.
+// Telat lebih dari toleransi ini (0 = telat 1 menit pun) atau tidak masuk penuh di hari kerja (absen, izin, atau
+// pulang lebih awal dari jam kerja studio hari itu)
+// menghanguskan premi
+// seminggu itu saja; minggu lain dalam periode tetap dihitung sendiri.
+export const CRAFT_BONUS_LATE_TOLERANCE_MINUTES = 0;
+
+// Awal minggu premi (Sabtu) untuk sebuah tanggal: ISODOW Sabtu = 6 → mundur 0 hari, Jumat = 5 → mundur 6 hari.
+const premiWeekStart = (col) => `(${col} - ((EXTRACT(ISODOW FROM ${col})::int + 1) % 7))`;
 
 const payrollInputsSql = `
-  WITH attendance AS (
+  WITH period_rows AS (
+    SELECT a.*, ${premiWeekStart('a.attendance_date')} AS week_start
+      FROM daily_attendances a JOIN employees e ON e.id = a.employee_id
+     WHERE a.attendance_date BETWEEN $1 AND $2 AND e.employment_type = 'harian'
+  ), workdays AS (
+    -- Hari kerja = selain Minggu, dan ada minimal satu pekerja harian yang masuk (hari studio libur tidak dihitung).
+    -- normal_credit = kredit yang paling banyak dipakai hari itu, jadi bila studio memang setengah hari (mis. Sabtu
+    -- 0,5) karyawan yang ikut setengah hari tidak dianggap bolos.
+    SELECT attendance_date AS day, week_start,
+           MODE() WITHIN GROUP (ORDER BY work_day_credit) AS normal_credit
+      FROM period_rows
+     WHERE work_day_credit > 0 AND EXTRACT(ISODOW FROM attendance_date) <> 7
+     GROUP BY attendance_date, week_start
+  ), absences AS (
+    SELECT x.employee_id, w.week_start, COUNT(*) AS absent_days
+      FROM (SELECT DISTINCT employee_id FROM period_rows) x
+      CROSS JOIN workdays w
+      LEFT JOIN period_rows r ON r.employee_id = x.employee_id AND r.attendance_date = w.day
+     -- Tidak masuk penuh: tidak ada absensi, izin (kredit 0), atau masuk lebih sedikit dari jam kerja studio hari itu.
+     WHERE r.id IS NULL OR r.work_day_credit < w.normal_credit
+     GROUP BY x.employee_id, w.week_start
+  ), premi_weeks AS (
+    SELECT r.employee_id, r.week_start,
+           COUNT(*) FILTER (WHERE r.craft_bonus_eligible AND r.work_day_credit > 0) AS bonus_days,
+           BOOL_OR(r.late_minutes > $3) AS late,
+           COALESCE(MAX(b.absent_days), 0) AS absent_days
+      FROM period_rows r
+      LEFT JOIN absences b ON b.employee_id = r.employee_id AND b.week_start = r.week_start
+     GROUP BY r.employee_id, r.week_start
+  ), premi AS (
+    SELECT employee_id,
+           SUM(CASE WHEN NOT late AND absent_days = 0 THEN bonus_days ELSE 0 END) AS paid_days,
+           JSONB_AGG(JSONB_BUILD_OBJECT(
+             'week_start', GREATEST(week_start, $1::date)::text, 'week_end', LEAST(week_start + 6, $2::date)::text,
+             'bonus_days', bonus_days, 'late', late, 'absent_days', absent_days,
+             'paid_days', CASE WHEN NOT late AND absent_days = 0 THEN bonus_days ELSE 0 END
+           ) ORDER BY week_start) AS weeks
+      FROM premi_weeks GROUP BY employee_id
+  ), attendance AS (
     SELECT e.id AS employee_id, e.employee_code, e.employment_type,
            'harian' AS payroll_type, SUM(a.work_day_credit)::text AS days_worked, 0 AS qc_passed_units,
            ROUND(SUM(a.work_day_credit) * e.daily_rate)::text AS base_pay,
            SUM(a.overtime_hours)::text AS overtime_hours,
            SUM(a.late_minutes)::bigint AS late_minutes,
-           COUNT(*) FILTER (WHERE a.craft_bonus_eligible AND a.work_day_credit > 0 AND a.late_minutes <= $3)::bigint
-             AS craft_bonus_days,
-           -- Lembur = jam × tarif per jam; potongan telat = menit × (tarif per jam ÷ 60); premi = hari × premi per hari.
+           COALESCE(p.paid_days, 0)::bigint AS craft_bonus_days,
+           -- Lembur = jam × tarif per jam; potongan telat = menit × (tarif per jam ÷ 60);
+           -- premi = hari premi dari minggu (Sabtu–Jumat) yang bersih × premi per hari.
            ROUND(SUM(a.overtime_hours) * e.hourly_rate)::text AS overtime_pay,
            ROUND(SUM(a.late_minutes) * e.hourly_rate / 60.0)::text AS late_deduction,
-           (COUNT(*) FILTER (WHERE a.craft_bonus_eligible AND a.work_day_credit > 0 AND a.late_minutes <= $3)
-             * e.craft_bonus_rate)::text AS craft_bonus_pay,
+           (COALESCE(p.paid_days, 0) * e.craft_bonus_rate)::text AS craft_bonus_pay,
            CASE
              WHEN e.employment_type <> 'harian' THEN 'Jenis pekerja pada absensi perlu diperiksa.'
              WHEN e.daily_rate <= 0 AND SUM(a.work_day_credit) > 0 THEN 'Tarif harian belum diisi.'
@@ -30,10 +74,12 @@ const payrollInputsSql = `
            END AS blocked_reason,
            JSONB_BUILD_OBJECT('daily_rate', e.daily_rate, 'hourly_rate', e.hourly_rate,
              'craft_bonus_rate', e.craft_bonus_rate, 'late_tolerance_minutes', $3::int,
+             'premi_weeks', COALESCE(p.weeks, '[]'::jsonb),
              'attendance_ids', JSONB_AGG(a.id ORDER BY a.attendance_date, a.id)) AS source_details
       FROM daily_attendances a JOIN employees e ON e.id = a.employee_id
+      LEFT JOIN premi p ON p.employee_id = e.id
      WHERE a.attendance_date BETWEEN $1 AND $2
-     GROUP BY e.id
+     GROUP BY e.id, p.paid_days, p.weeks
     HAVING SUM(a.work_day_credit) > 0 OR BOOL_OR(a.overtime_hours > 0 OR a.late_minutes > 0 OR a.craft_bonus_eligible)
   ), passed_units AS (
     -- Batch lama: lolos QC × perajin batch.
