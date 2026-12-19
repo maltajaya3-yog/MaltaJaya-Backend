@@ -5,9 +5,13 @@ Dokumen rancangan ada di [docs/](docs/) dan skema database di [database/schema.s
 
 **Status:** API autentikasi, stok, pelanggan, nota, batch Produksi, inspeksi QC, buku piutang, cicilan nota tempo, buku kas bulanan, kebutuhan produksi, master karyawan, absensi harian, dan alur draf hingga pembayaran payroll tersedia. Modul lain mengikuti API contract.
 
+## Deployment Capstone
+
+Panduan reproduksi versi online A26-CS197 tersedia pada [Panduan Deployment Capstone](docs/deployment-capstone.md). Panduan mencakup referensi commit, konfigurasi FE/BE/AI/DS, database dan Blob khusus Capstone, provisioning data sintetis, hasil smoke test, serta pemisahan lingkungan operasional.
+
 ## Mulai Review Fullstack
 
-Gunakan pasangan commit Frontend dan Backend pada PR review. Untuk mencoba dari clone bersih, mulai dari [Panduan Review Fullstack](docs/review-fullstack.md). Gunakan PostgreSQL uji lokal bernama `maltajaya_review_qa`, jalankan migrasi sampai `008`, lalu buat akun dan data sintetis dengan `npm run seed:users` dan `npm run seed:review`.
+Gunakan pasangan commit Frontend dan Backend pada PR review. Untuk mencoba dari clone bersih, mulai dari [Panduan Review Fullstack](docs/review-fullstack.md). Gunakan PostgreSQL uji lokal bernama `maltajaya_review_qa`, jalankan migrasi sampai `016`, lalu buat akun dan data sintetis dengan `npm run seed:users` dan `npm run seed:review`.
 
 ## Menjalankan secara lokal
 
