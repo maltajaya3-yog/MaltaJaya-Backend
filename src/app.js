@@ -21,6 +21,7 @@ import userRoutes from './modules/users/users.routes.js';
 import analyticsRoutes from './modules/analytics/analytics.routes.js';
 import aiRoutes from './modules/ai/ai.routes.js';
 import dsRoutes from './modules/ds/ds.routes.js';
+import publicRoutes from './modules/public/publicChat.routes.js';
 import { ok } from './utils/http.js';
 
 export const app = express();
@@ -58,6 +59,8 @@ api.get('/health', async (_req, res) => {
 });
 
 api.use('/auth', authRoutes);
+// Chat katalog pengunjung landing page: tanpa login, diteruskan ke layanan AI dari server.
+api.use('/public', publicRoutes);
 api.use('/products', requireAuth, productRoutes);
 api.use('/stock-movements', requireAuth, stockMovementRoutes);
 api.use('/users', requireAuth, userRoutes);

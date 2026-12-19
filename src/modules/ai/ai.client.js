@@ -47,4 +47,6 @@ export const aiClient = {
   catalogAnalyze: (payload) => request('POST', '/ai/v1/catalog-analyze', payload),
   /** context: angka agregat saja (tanpa nama toko). Gemini bisa lebih lambat, jadi batas waktunya lebih longgar. */
   narrativeSummary: (context) => request('POST', '/ai/v1/narrative-summary', context, Math.max(config.aiTimeoutMs, 20_000)),
+  /** Chat katalog publik (widget landing page). Memakai Gemini, jadi batas waktunya sama longgarnya dengan ringkasan. */
+  publicChat: (payload) => request('POST', '/ai/v1/public/chat', payload, Math.max(config.aiTimeoutMs, 20_000)),
 };

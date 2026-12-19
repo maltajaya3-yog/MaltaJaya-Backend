@@ -80,13 +80,14 @@ Pada salinan artefak Backend, sertakan `src`, `package.json`, dan `package-lock.
 
 ```dotenv
 VITE_API_BASE_URL=https://maltajaya-capstone-api.vercel.app/api/v1
-VITE_AI_CHAT_URL=https://maltajaya-capstone-ai.vercel.app/ai/v1/public/chat
 VITE_DS_DASHBOARD_URL=https://maltajaya-capstone-ds.streamlit.app
 VITE_INVOICE_CONTACT=Kontak contoh 0000 0000 0000
 VITE_INVOICE_BANK=Rekening demo 0000000000
 VITE_INVOICE_ADDRESS=Alamat sintetis Capstone
 VITE_COMPANY_WHATSAPP_NUMBER=6281200000000
 ```
+
+Widget chat katalog memanggil `POST ${VITE_API_BASE_URL}/public/chat` di backend, lalu backend meneruskannya ke FastAPI dengan `AI_SERVICE_URL` dan `AI_API_KEY`. Frontend tidak lagi memerlukan `VITE_AI_CHAT_URL`.
 
 Variabel `VITE_*` dapat terlihat pada browser dan harus bernilai publik yang aman. Gunakan source FE, `vercel.json` repo, `npm ci`, dan `npm run build` (output `dist`). Untuk setiap artefak, lakukan `vercel link --project <nama-project-capstone>` lalu cek `.vercel/project.json` sebelum menjalankan `vercel deploy --prod`. Deploy target Capstone saja. Sertakan `--meta sourceCommit=<SHA-yang-dibuild>` agar provenance mudah diperiksa. Jangan mengunggah `.env`, `.env.local`, file kredensial, `node_modules`, atau data mentah.
 
@@ -110,7 +111,7 @@ Gunakan artefak AI dengan Python 3.13. Arsipkan `app`, `artifacts`, `data/synthe
 | `BACKEND_API_BASE_URL` | `https://maltajaya-capstone-api.vercel.app/api/v1` |
 | `BACKEND_SERVICE_EMAIL` | `bot@capstone.example.test` |
 | `BACKEND_SERVICE_PASSWORD` | Secret `BOT_PASSWORD` dari provisioning database Capstone |
-| `PUBLIC_CHAT_ALLOWED_ORIGINS` | `https://maltajaya-capstone.vercel.app` |
+| `PUBLIC_CHAT_ALLOWED_ORIGINS` | `https://maltajaya-capstone.vercel.app` (opsional; sejak chat diteruskan lewat backend, browser tidak memanggil FastAPI langsung) |
 | `COMPANY_WHATSAPP_NUMBER` | Nomor placeholder demo |
 | `COMPANY_WHATSAPP_LABEL` | `Admin Demo Capstone` |
 
