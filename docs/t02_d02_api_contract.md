@@ -91,6 +91,9 @@
 | `GET` | `/products/:id` | Semua | Detail 1 produk + 10 mutasi terakhir. |
 | `POST` | `/products` | `inventory`, `owner_manager` | Tambah produk baru. Joi menormalisasi `sku_code` (`UPPER/TRIM`). `selling_price` boleh `null` jika belum terverifikasi. |
 | `PATCH` | `/products/:id` | `inventory`, `owner_manager` | Ubah data produk. *(Hanya `owner_manager` yang boleh mengubah `selling_price` & `piecework_rate`.)* |
+| `GET` | `/products/:id/image` | `inventory`, `produksi`, `owner_manager` | Foto WebP dari private Blob Store (respons biner, autentikasi Bearer). Foto produk terarsip hanya untuk role yang boleh melihat riwayat. |
+| `PUT` | `/products/:id/image` | `inventory`, `owner_manager` | Unggah atau ganti foto (multipart field `image`, JPG/PNG/WebP maksimal 3 MB). Backend mengubah foto menjadi WebP maksimal 800 × 800 dan menyimpan referensinya. |
+| `DELETE` | `/products/:id/image` | `inventory`, `owner_manager` | Hapus referensi foto dan bersihkan objek lama. |
 | `POST` | `/products/:id/initialize-stock` | `inventory`, `owner_manager` | **Verifikasi saldo awal fisik** (berlaku termasuk jika `initial_qty = 0`). Mengisi `stock_initialized_at = NOW()` dan mencatat `stock_movements ('initial_stock')` bila `qty > 0`. |
 | `POST` | `/products/:id/adjust-stock` | `inventory`, `owner_manager` | Koreksi stok manual (`adjustment_in` / `adjustment_out`) dengan `reason` wajib diisi (mis. barang rusak/retur/selisih opname). Ditolak jika stok belum diinisialisasi atau hasil < 0. |
 | `GET` | `/stock-movements` | `qc`, `inventory`, `owner_manager` | Riwayat mutasi stok berpaginasi. Query: `?product_id=&movement_type=&date_from=&date_to=&page=1&limit=25`. |

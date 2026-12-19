@@ -25,6 +25,7 @@ export const config = Object.freeze({
   publicUrl: (process.env.PUBLIC_URL || `http://localhost:${port}`).replace(/\/+$/, ''),
   // Folder penyimpanan file upload (foto produk). Di hosting tanpa disk permanen, ganti ke object storage.
   uploadDir: path.resolve(process.env.UPLOAD_DIR || 'uploads'),
+  productImageStorage: process.env.PRODUCT_IMAGE_STORAGE || (process.env.VERCEL ? 'blob' : 'local'),
   // Layanan model AI (FastAPI repo MaltaJaya-AI). Dipanggil server-ke-server, tidak dari browser.
   aiServiceUrl: (process.env.AI_SERVICE_URL || 'http://127.0.0.1:8000').replace(/\/+$/, ''),
   // Dikirim sebagai header X-API-Key; harus sama dengan INTERNAL_API_KEY di layanan AI.
