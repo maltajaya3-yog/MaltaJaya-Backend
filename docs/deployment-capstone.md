@@ -7,7 +7,7 @@
 
 | Layanan | Capstone (data demonstrasi) | Operasional mitra (rilis terpisah) |
 | --- | --- | --- |
-| Frontend | [maltajaya-capstone.vercel.app](https://maltajaya-capstone.vercel.app/login) | [maltajaya-ops.vercel.app](https://maltajaya-ops.vercel.app/) |
+| Frontend | [maltajaya-capstone.vercel.app](https://maltajaya-capstone.vercel.app/login) | [maltajaya-neon-preview.vercel.app/login](https://maltajaya-neon-preview.vercel.app/login) |
 | Backend Express | [API Capstone](https://maltajaya-capstone-api.vercel.app/api/v1/health) | Project `maltajaya-neon-preview-api` |
 | Database | Neon project `maltajaya-capstone`, database `maltajaya_capstone` | Neon project operasional yang telah tersedia |
 | Foto produk | Private Blob `maltajaya-capstone-images` | Private Blob tersendiri perlu disiapkan ketika rilis operasional disetujui |
@@ -15,6 +15,8 @@
 | Streamlit | [maltajaya-capstone-ds.streamlit.app](https://maltajaya-capstone-ds.streamlit.app) | [maltajaya-dashboard.streamlit.app](https://maltajaya-dashboard.streamlit.app/) |
 
 Capstone menggunakan database yang dibuat kosong, empat akun demo, katalog dan transaksi sintetis, serta dashboard yang membaca API Capstone. Akun reviewer dibagikan melalui jalur internal. Production Vercel pada project yang bernama **Capstone** memberi URL stabil publik untuk penilaian. Deployment operasional mempunyai project dan resource tersendiri.
+
+Domain resmi operasional telah disepakati tim sesuai tautan yang sudah dibagikan Robbi kepada pihak Malta Jaya. Pertahankan `https://maltajaya-neon-preview.vercel.app/login` sebagai alamat yang diberikan kepada karyawan untuk rilis operasional berikutnya. Alias `maltajaya-ops.vercel.app` tetap tercatat sebagai alias yang sudah ada. Pengumpulan Capstone menggunakan `https://maltajaya-capstone.vercel.app/login` dan data demonstrasi terisolasi.
 
 ## 2. Referensi source dan deployment
 
