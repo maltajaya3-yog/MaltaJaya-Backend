@@ -253,6 +253,11 @@ sequenceDiagram
 | `GET` | `/api/v1/ai/summaries` | Riwayat ringkasan naratif tersimpan. |
 | `POST` | `/api/v1/ai/catalog-analyze` | Role `owner_manager`, `inventory`. Teruskan data barang ke `/ai/v1/catalog-analyze` untuk estimasi harga wajar. |
 
+### Endpoint publik di Express (Widget chat landing page — tanpa login)
+| Method | Endpoint Express | Keterangan |
+| :---: | :--- | :--- |
+| `POST` | `/api/v1/public/chat` | Body `{ query (1–500 karakter), history? (maks. 12 giliran { role: user\|assistant, content }) }`. Diteruskan ke FastAPI `/ai/v1/public/chat` dengan `X-API-Key`. Respons `data`: `answer`, `refused_out_of_context`, `whatsapp_handoff_url`, `needs_owner_escalation`. Dibatasi 20 permintaan/menit per IP (`429 TOO_MANY_REQUESTS`); layanan AI tidak tersedia → `503`. |
+
 > Draf awal (`/ai/receivable-risk/:customer_id`, `/ai/narrative-summary`) diganti oleh endpoint run di atas. FastAPI tidak tersedia → `503 AI_UNAVAILABLE`; model belum dimuat → `503 AI_MODEL_NOT_READY`.
 
 ### Kontrak Endpoint FastAPI (Dibangun Naufal & Robbi — `T13`)
